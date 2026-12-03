@@ -1,4 +1,4 @@
-import json
+﻿import json
 from html import unescape
 from datetime import datetime
 
@@ -69,3 +69,4 @@ if __name__ == "__main__":
         json.dump(courses, file, indent=4)
 
     print("\nParsed course data saved successfully.")
+

@@ -1,12 +1,12 @@
-
+﻿
 import json
 from pathlib import Path
 from datetime import datetime
-from data_refresh import current_timestamp, needs_refresh
-from course_parser import parse_courses
+from .data_refresh import current_timestamp, needs_refresh
+from .course_parser import parse_courses
 
 
-CACHE_FILE = Path(__file__).parent / "course_cache.json"
+CACHE_FILE = Path(__file__).parent / "live_course_cache.json"
 
 
 # Load existing cached information
@@ -127,3 +127,5 @@ if __name__ == "__main__":
     assert course_needs_refresh("202701", "EEL3111")
 
     print("\nAll cache tests passed.")
+
+

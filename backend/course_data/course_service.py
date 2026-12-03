@@ -1,14 +1,15 @@
-
+﻿
 import json
+from pathlib import Path
 
-from banner_collector import validate_response
-from course_parser import parse_courses
-from course_cache import (
+from .banner_collector import validate_response
+from .course_parser import parse_courses
+from .course_cache import (
     get_cached_course,
     store_course,
     course_needs_refresh
 )
-from data_refresh import current_timestamp
+from .data_refresh import current_timestamp
 
 
 # Decide whether to retrieve updated course information
@@ -88,7 +89,7 @@ def simulated_fetch(term, subject, course_number):
     print("Simulating Banner retrieval...")
 
     with open(
-        "banner_test.json", "r", encoding="utf-8-sig"
+        Path(__file__).parent / "banner_test.json", "r", encoding="utf-8-sig"
     ) as file:
         response = json.load(file)
 
@@ -97,31 +98,4 @@ def simulated_fetch(term, subject, course_number):
     return response
 
 
-# Test automatic refresh
-if __name__ == "__main__":
 
-    print("Testing automatic refresh system:\n")
-
-    result = get_course_data(
-        "202701",
-        "COP",
-        "4331",
-        simulated_fetch
-    )
-
-    print("Source:", result["source"])
-    print("Sections:", len(result["sections"]))
-
-    print("\nRequesting the same course again:\n")
-
-    result = get_course_data(
-        "202701",
-        "COP",
-        "4331",
-        simulated_fetch
-    )
-
-    print("Source:", result["source"])
-    print("Sections:", len(result["sections"]))
-
-    print("\nAutomatic refresh demonstration completed.")

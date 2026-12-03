@@ -3,3 +3,4 @@ __pycache__/
 course_cache.json
 parsed_courses.json
 *.tmp
+live_course_cache*.json

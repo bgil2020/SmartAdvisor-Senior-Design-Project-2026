@@ -1,10 +1,10 @@
-
+﻿
 from tempfile import TemporaryDirectory
 from pathlib import Path
 from unittest.mock import patch
 
-from course_service import get_course_data, simulated_fetch
-from course_cache import (
+from .course_service import get_course_data, simulated_fetch
+from .course_cache import (
     get_cached_course,
     store_course
 )
@@ -25,7 +25,7 @@ if __name__ == "__main__":
 
         test_cache = Path(folder) / "test_cache.json"
 
-        with patch("course_cache.CACHE_FILE", test_cache):
+        with patch("backend.course_data.course_cache.CACHE_FILE", test_cache):
 
             # Prepare sample cached data
             response = get_course_data(
@@ -75,3 +75,4 @@ if __name__ == "__main__":
             print("Test 2 passed.")
 
     print("\nAll refresh failure tests passed.")
+

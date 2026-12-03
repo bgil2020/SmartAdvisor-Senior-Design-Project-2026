@@ -1,7 +1,7 @@
-
+﻿
 import requests
 from urllib.parse import urlencode
-from course_parser import parse_courses
+from .course_parser import parse_courses
 import json
 
 
@@ -264,3 +264,4 @@ if __name__ == "__main__":
     test_error_handling()
 
     print("\nAll offline tests completed successfully.")
+

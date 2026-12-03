@@ -1,162 +1,96 @@
-\# SmartAdvisor — Dynamic Course Data Prototype
 
+# SmartAdvisor Dynamic Course Data
 
+## Purpose
 
-\## Purpose
+Retrieve semester-specific course information from FAU
+Banner instead of relying on static semester files.
 
+## Available functionality
 
+- Retrieve available semesters.
+- Retrieve course sections for a selected semester.
+- Retrieve meeting times, delivery methods and seat availability.
+- Refresh cached course information after one hour.
+- Preserve previous information if retrieval fails.
+- Identify stale or unavailable information.
 
-This prototype addresses the feedback from our second demonstration regarding outdated course information. The goal is to allow SmartAdvisor to automatically retrieve and update course information from FAU Banner instead of relying on static semester-specific Excel files.
+## Backend integration
 
+Run from the repository root.
 
+Install the required dependency:
 
-\## Current Implementation
+    python -m pip install requests
 
+Import the semester retrieval function:
 
+    from backend.course_data.semester_collector import retrieve_semesters
 
-\- Course information extraction from Banner JSON data.
+    semesters = retrieve_semesters()
 
-\- Dynamic course search URL generation.
+Import the course retrieval function:
 
-\- Semester initialization and HTTP session handling.
+    from backend.course_data.semester_service import get_semester_courses
 
-\- Pagination for courses with multiple sections.
+    results = get_semester_courses(
+        "202701",
+        ["COP4331", "EEL3111"]
+    )
 
-\- Local course data caching.
+202701 represents Spring 2027.
 
-\- Automatic data freshness checks.
+The semester code and course codes should eventually
+come from the student's selections in SmartAdvisor.
 
-\- On-demand data refresh using simulated retrieval.
+## Returned information
 
-\- Fallback logic for unsuccessful retrieval.
+Each retrieved course contains:
 
+- source: cache, refresh or unavailable
+- stale: True or False
+- sections: list of course sections
 
+The application must check the stale status before
+presenting information as current.
 
-\## Files
+If retrieval fails, further course requests stop.
+The application must also check for omitted courses.
 
+## Testing
 
+Run the offline failure tests:
 
-| File | Purpose |
+    python -m backend.course_data.test_refresh_failure
 
-|---|---|
+Run the interactive semester retrieval demonstration:
 
-| banner\_collector.py | Course data retrieval and pagination |
+    python -m backend.course_data.semester_service
 
-| course\_parser.py | Extracts and organizes course information |
+## Data storage
 
-| data\_refresh.py | Determines whether stored data needs updating |
+Live course information is stored locally in
+live_course_cache.json.
 
-| course\_cache.py | Stores and retrieves cached course information |
+Generated cache files are excluded from GitHub.
+Simulated test data is isolated from the live cache.
 
-| course\_service.py | Coordinates retrieval, parsing, caching, and refresh |
+## Current status
 
-| test\_refresh\_failure.py | Tests unsuccessful retrieval scenarios |
+Live Spring 2027 retrieval was successfully tested
+before packaging.
 
-| banner\_test.json | Synthetic course data for offline testing |
+Backend imports and offline failure tests passed
+after packaging.
 
+Live retrieval after packaging, integration with
+SmartAdvisor's existing features, frontend integration
+and deployment verification remain pending.
 
+## AI disclosure
 
-\## Testing Instructions
+Generative AI (ChatGPT) assisted with code generation,
+debugging, documentation and implementation.
 
-
-
-Navigate to the backend/course\_data folder in a terminal.
-
-
-
-Install the requests dependency if necessary:
-
-
-
-`python -m pip install requests`
-
-
-
-Run the following commands individually:
-
-
-
-`python banner\_collector.py`
-
-
-
-`python course\_parser.py`
-
-
-
-`python data\_refresh.py`
-
-
-
-`python course\_cache.py`
-
-
-
-`python course\_service.py`
-
-
-
-`python test\_refresh\_failure.py`
-
-
-
-These tests use local or simulated data and do not require a live connection to FAU Banner.
-
-
-
-\## Testing Results
-
-
-
-\- Course parsing: Passed
-
-\- Pagination simulation: Passed
-
-\- Data freshness checks: Passed
-
-\- Local caching: Passed
-
-\- Simulated automatic refresh: Passed
-
-\- Failed retrieval with existing cached data: Passed
-
-\- Failed retrieval without existing cached data: Passed
-
-
-
-\## Remaining Tasks
-
-
-
-\- Confirm permitted automated access to FAU Banner.
-
-\- Test live automatic course data retrieval.
-
-\- Implement dynamic semester selection.
-
-\- Integrate with Supabase and FastAPI.
-
-\- Connect to the existing Scheduling Conflict Resolver.
-
-\- Determine integration requirements for the other SmartAdvisor features.
-
-
-
-\## Current Limitations
-
-
-
-Live automatic retrieval has not yet been verified.
-
-
-
-The prototype currently uses a local JSON cache with a provisional one-hour refresh interval.
-
-
-
-The included JSON file contains synthetic test data and should not be used as actual registration information.
-
-
-
-This prototype is isolated from the existing SmartAdvisor implementation. No existing features have been modified.
-
+The student defined the project requirements, directed
+development, conducted testing and evaluated results.

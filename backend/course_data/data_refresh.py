@@ -1,4 +1,4 @@
-
+﻿
 from datetime import datetime, timedelta, timezone
 
 
@@ -69,3 +69,4 @@ if __name__ == "__main__":
         print("Test passed.\n")
 
     print("All data freshness tests passed.")
+
