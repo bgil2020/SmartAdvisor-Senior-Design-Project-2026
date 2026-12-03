@@ -1,0 +1,6 @@
+__pycache__/
+*.pyc
+course_cache.json
+parsed_courses.json
+*.tmp
+live_course_cache*.json

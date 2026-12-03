@@ -60,7 +60,20 @@ export interface AlternativesResponse {
   count: number;
   alternatives: RawSectionRecord[];
 }
+export interface SemesterRecord {
+  code: string;
+  description: string;
+}
 
+export interface SemestersResponse {
+  count: number;
+  semesters: SemesterRecord[];
+}
+
+export async function getSemesters(): Promise<SemestersResponse> {
+  const res = await fetch(`${API_BASE_URL}/semesters`);
+  return handleResponse<SemestersResponse>(res);
+}
 export interface RuntimeConfigResponse {
   conversation_request_timeout_ms: number;
 }

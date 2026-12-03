@@ -7,6 +7,8 @@ import pandas as pd
 import os
 from pathlib import Path
 from dotenv import load_dotenv
+from .course_data.scheduling_adapter import get_live_scheduling_catalog
+from .course_data.semester_collector import retrieve_semesters
 
 # Load local environment variables from .env if present
 load_dotenv()
@@ -259,7 +261,21 @@ def text_filter(dataframe, column, value):
         == value.strip().casefold()
     ]
 
+@app.get("/semesters")
+def get_semesters():
+    try:
+        semesters = retrieve_semesters()
 
+        return {
+            "count": len(semesters),
+            "semesters": semesters,
+        }
+
+    except Exception as error:
+        raise HTTPException(
+            status_code=503,
+            detail="Semester information is currently unavailable.",
+        ) from error
 @app.get("/courses")
 def get_courses(
     term: str | None = Query(default=None),
@@ -391,20 +407,34 @@ def get_sections(
     term: str | None = Query(default=None),
     modality: str | None = Query(default=None),
 ):
-    results = courses.copy()
+    if course and term:
+        try:
+            course = "".join(course.split()).upper()
 
-    if course:
-        course_column = require_column(
-            "COURSE",
-            "COURSE ID",
+            results = get_live_scheduling_catalog(
+                term,
+                [course],
+            )
+
+            results = results.drop(
+                columns=["MEETINGS"],
+                errors="ignore",
+            )
+
+        except Exception as error:
+            raise HTTPException(
+                status_code=503,
+                detail="Current course information is unavailable.",
+            ) from error
+
+    elif term:
+        raise HTTPException(
+            status_code=400,
+            detail="A course code is required for dynamic section retrieval.",
         )
 
-        results = text_filter(
-            results,
-            course_column,
-            course,
-        )
-
+    else:
+        results = courses.copy()
     if crn:
         crn_column = require_column("CRN")
 

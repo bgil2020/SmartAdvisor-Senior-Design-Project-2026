@@ -8,6 +8,8 @@ import SemesterHistory from './components/SemesterHistory';
 import { supabase, supabaseConfigured } from './lib/supabase';
 import {
   getCourses,
+  getSemesters,
+  type SemesterRecord,
   getSections,
   getAlternatives,
   checkCompatibility,
@@ -257,7 +259,9 @@ export default function App() {
   const [availableSections, setAvailableSections] = useState<RawSectionRecord[]>([]);
   const [loadingSections, setLoadingSections] = useState(false);
   const [sectionsError, setSectionsError] = useState<string | null>(null);
-
+const [semesters, setSemesters] = useState<SemesterRecord[]>([]);
+const [selectedTerm, setSelectedTerm] = useState('');
+const [semestersError, setSemestersError] = useState<string | null>(null);
   const [completedCourseHistory, setCompletedCourseHistory] =
     useState<{ course_code: string; semester: string }[]>([]);
 
@@ -303,7 +307,36 @@ export default function App() {
   const [compatResult, setCompatResult] = useState<CompatibilityResponse | null>(null);
   const [loadingCompat, setLoadingCompat] = useState(false);
   const [compatError, setCompatError] = useState<string | null>(null);
+// --- Fetch available semesters from Banner ---
+useEffect(() => {
+  let isMounted = true;
 
+  getSemesters()
+    .then((res) => {
+      if (!isMounted) return;
+
+      setSemesters(res.semesters);
+
+      const defaultSemester = res.semesters.find(
+        (semester) => !semester.description.includes('View Only')
+      );
+
+      setSelectedTerm(defaultSemester?.code ?? '');
+    })
+    .catch((err: unknown) => {
+      if (!isMounted) return;
+
+      setSemestersError(
+        err instanceof Error
+          ? err.message
+          : 'Unable to retrieve semesters'
+      );
+    });
+
+  return () => {
+    isMounted = false;
+  };
+}, []);
   // --- Fetch distinct courses on load ---
   useEffect(() => {
     let isMounted = true;
@@ -392,7 +425,37 @@ export default function App() {
       : null;
   }, [accountId, selectedCourseCode, completedCourseHistory]);
 
+const handleSemesterChange = (term: string) => {
+  if (term === selectedTerm) return;
 
+  if (
+    selectedSections.length > 0 &&
+    !window.confirm(
+      'Changing semesters will clear your current selected schedule. Continue?'
+    )
+  ) {
+    return;
+  }
+
+  ++sectionsRequestIdRef.current;
+  ++alternativesRequestIdRef.current;
+
+  setSelectedTerm(term);
+  setSelectedCourseCode('');
+  setAvailableSections([]);
+  setSelectedSections([]);
+  setSectionsError(null);
+  setLoadingSections(false);
+
+  setAlternativesTarget(null);
+  setAlternativesList([]);
+  setAlternativesError(null);
+  setLoadingAlternatives(false);
+
+  setCompatResult(null);
+  setCompatError(null);
+  setShowDemoSchedule(false);
+};
   // --- Fetch sections when course selected (with race condition prevention) ---
   const handleSelectCourse = (courseCode: string) => {
     const reqId = ++sectionsRequestIdRef.current;
@@ -400,20 +463,23 @@ export default function App() {
     setAvailableSections([]);
     setSectionsError(null);
 
-    if (!courseCode) {
+    if (!courseCode || !selectedTerm) {
       setLoadingSections(false);
       return;
     }
 
     setLoadingSections(true);
-    getSections(courseCode)
+
+    getSections(courseCode, { term: selectedTerm })
       .then((res) => {
         if (reqId !== sectionsRequestIdRef.current) return;
         setAvailableSections(res.sections);
       })
       .catch((err: unknown) => {
         if (reqId !== sectionsRequestIdRef.current) return;
-        const msg = err instanceof Error ? err.message : 'Error fetching sections';
+        const msg = err instanceof Error
+          ? err.message
+          : 'Error fetching sections';
         setSectionsError(msg);
       })
       .finally(() => {
@@ -421,7 +487,7 @@ export default function App() {
           setLoadingSections(false);
         }
       });
-  };
+};
 
   // --- Group raw available sections by CRN to preserve multi-meeting sections ---
   const groupedAvailableSections = useMemo(
@@ -768,6 +834,10 @@ onClick={async () => {
 )}
 
         <CoursePlanningWorkspace
+          semesters={semesters}
+          selectedTerm={selectedTerm}
+          semestersError={semestersError}
+          onSelectSemester={handleSemesterChange}
           courses={courses}
           loadingCourses={loadingCourses}
           coursesError={coursesError}
@@ -1628,6 +1698,10 @@ onClick={async () => {
         >
           <div className="chat-schedule-panel" aria-label="Course planning workspace">
             <CoursePlanningWorkspace
+              semesters={semesters}
+              selectedTerm={selectedTerm}
+              semestersError={semestersError}
+              onSelectSemester={handleSemesterChange}
               compact
               courses={courses}
               loadingCourses={loadingCourses}

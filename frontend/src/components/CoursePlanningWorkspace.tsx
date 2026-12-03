@@ -1,5 +1,9 @@
 import { useMemo } from 'react';
-import type { RawCourseRecord, RawSectionRecord } from '../services/api';
+import type {
+  RawCourseRecord,
+  RawSectionRecord,
+  SemesterRecord
+} from '../services/api';
 import { MOCK_SECTIONS } from '../types/schedule';
 import {
   DAYS,
@@ -16,7 +20,10 @@ import {
 } from '../utils/scheduleUtils';
 
 interface Props {
-  courses: RawCourseRecord[];
+    semesters: SemesterRecord[];
+  selectedTerm: string;
+  semestersError: string | null;
+  onSelectSemester: (term: string) => void;courses: RawCourseRecord[];
   loadingCourses: boolean;
   coursesError: string | null;
   selectedCourseCode: string;
@@ -45,6 +52,10 @@ const QUICK_COURSES = ['CAP 4773', 'MAP 3305', 'CDA 4240C', 'MAC 2313'];
 const hours = Array.from({ length: END_HOUR - START_HOUR }, (_, index) => index + START_HOUR);
 
 export function CoursePlanningWorkspace({
+  semesters,
+  selectedTerm,
+  semestersError,
+  onSelectSemester,
   courses,
   loadingCourses,
   coursesError,
@@ -92,14 +103,41 @@ export function CoursePlanningWorkspace({
           </div>
           <span className="planning-count">{courses.length || 0} courses</span>
         </div>
+{semestersError && (
+  <div className="planning-alert planning-alert-error">
+    {semestersError}
+  </div>
+)}
 
+<label className="planning-label">
+  Semester
+  <select
+    value={selectedTerm}
+    onChange={(event) => onSelectSemester(event.target.value)}
+    disabled={semesters.length === 0}
+    className="planning-control"
+  >
+    <option value="">-- Select a Semester --</option>
+
+    {semesters.map((semester) => (
+      <option key={semester.code} value={semester.code}>
+        {semester.description}
+      </option>
+    ))}
+  </select>
+</label>
+
+<p style={{ fontSize: '0.75rem', marginBottom: '12px' }}>
+  Section information is retrieved from FAU Banner
+  for the selected semester.
+</p>
         {coursesError && <div className="planning-alert planning-alert-error">{coursesError}</div>}
         <label className="planning-label" htmlFor="course-select-dropdown">Course</label>
         <select
           id="course-select-dropdown"
           value={selectedCourseCode}
           onChange={(event) => onSelectCourse(event.target.value)}
-          disabled={loadingCourses || courses.length === 0}
+          disabled={!selectedTerm || loadingCourses || courses.length === 0}
           className="planning-control"
         >
           <option value="">-- Choose a Course to View Sections --</option>
@@ -141,6 +179,7 @@ export function CoursePlanningWorkspace({
               id={`quick-select-${code.replace(/\s+/g, '-')}`}
               className={selectedCourseCode === code ? 'active' : ''}
               onClick={() => onSelectCourse(code)}
+              disabled={!selectedTerm}
             >
               {code}
             </button>
