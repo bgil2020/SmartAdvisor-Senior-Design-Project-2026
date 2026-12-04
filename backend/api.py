@@ -18,6 +18,7 @@ from .conversational_router import router as conversational_router
 from .logging_config import get_api_logger
 from .dars_router import router as dars_router
 from .information_sources import approved_information_sources
+from .source_cache import prefetch_enabled
 
 app = FastAPI(
     title="SmartAdvisor API",
@@ -183,6 +184,7 @@ def get_runtime_config():
     """Expose bounded public UI settings; never return credentials or feature secrets."""
     return {
         "conversation_request_timeout_ms": conversation_request_timeout_seconds() * 1000,
+        "source_prefetch_enabled": prefetch_enabled(),
     }
 
 

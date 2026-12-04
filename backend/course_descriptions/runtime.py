@@ -12,6 +12,7 @@ from typing import Any
 import httpx
 
 from backend.acquisition_budget import claim_test_budget
+from backend.conversation_progress import progress
 from backend.course_descriptions.models import normalize_course_code, utc_now
 from backend.course_descriptions.parser import ParseError, parse_course_detail
 from backend.course_descriptions.storage import validate_record
@@ -80,6 +81,7 @@ def _run(code: str, url: str, *, timeout: float, client: httpx.Client | None) ->
     session = client or httpx.Client(timeout=timeout, follow_redirects=False, headers={"User-Agent": "SmartAdvisorCourseCollector/1.0 (bounded session acquisition)"})
     try:
         with _slot:
+            progress("catalog_fetch")
             with session.stream("GET", url) as response:
                 if response.status_code in {401, 403}:
                     return {"status": "access_denied", "record": None, "request_count": 1, "cleanup": "completed"}
@@ -93,6 +95,7 @@ def _run(code: str, url: str, *, timeout: float, client: httpx.Client | None) ->
                 encoding = response.encoding or "utf-8"
                 html = bytes(content).decode(encoding, errors="replace")
                 final_url = str(response.url)
+        progress("source_validation")
         record = parse_course_detail(
             html,
             expected_course_code=code,

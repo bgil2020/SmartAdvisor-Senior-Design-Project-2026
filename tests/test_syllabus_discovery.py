@@ -70,7 +70,7 @@ class FakeSession:
         self.query = None
         self.__class__.instances.append(self)
 
-    def search(self, query):
+    def search(self, query, *, matches):
         self.query = query
         return {
             "status": "rendered",
@@ -110,7 +110,7 @@ def test_discovery_disabled_makes_no_browser_session(monkeypatch):
 
 def test_discovery_error_is_sanitized_and_cleanup_still_runs(monkeypatch):
     class BrokenSession(FakeSession):
-        def search(self, query):
+        def search(self, query, *, matches):
             raise RuntimeError("raw browser detail")
 
     BrokenSession.instances.clear()
@@ -126,8 +126,8 @@ def test_discovery_error_is_sanitized_and_cleanup_still_runs(monkeypatch):
 
 def test_rendered_exact_match_survives_optional_access_denial_diagnostics(monkeypatch):
     class DeniedButRenderedSession(FakeSession):
-        def search(self, query):
-            result = super().search(query)
+        def search(self, query, *, matches):
+            result = super().search(query, matches=matches)
             return {**result, "access_denials": 1, "relevant_source_responses": 3}
 
     DeniedButRenderedSession.instances.clear()
@@ -142,7 +142,7 @@ def test_rendered_exact_match_survives_optional_access_denial_diagnostics(monkey
 
 def test_access_denial_without_exact_rendered_match_fails_closed(monkeypatch):
     class DeniedWithoutResultSession(FakeSession):
-        def search(self, query):
+        def search(self, query, *, matches):
             return {
                 "status": "rendered", "html": "<main>No results</main>",
                 "logical_navigations": 1, "actual_observed_responses": 3,
@@ -161,7 +161,7 @@ def test_access_denial_without_exact_rendered_match_fails_closed(monkeypatch):
 
 def test_optional_auth_denial_without_result_does_not_claim_library_access_denial(monkeypatch):
     class OptionalAuthDeniedSession(FakeSession):
-        def search(self, query):
+        def search(self, query, *, matches):
             return {
                 "status": "rendered", "html": "<main>No results</main>",
                 "logical_navigations": 1, "actual_observed_responses": 3,
@@ -175,3 +175,117 @@ def test_optional_auth_denial_without_result_does_not_claim_library_access_denia
     result = discover_exact_syllabus("MAP3305", "202608", "003", session_factory=OptionalAuthDeniedSession)
 
     assert result["status"] == "no_exact_source_match"
+
+
+def test_unrelated_numbers_in_title_do_not_match_the_requested_section():
+    html = '<a href="/doc/other/Fall-2026-MAP-3305-004-Topic-003">MAP 3305 003</a>'
+    assert exact_syllabus_candidates(html, course_code="MAP3305", term_id="202608", section="003") == []
+
+
+def test_driver_waits_for_exact_result_after_unrelated_links():
+    from backend.syllabi.discovery import DiscoveryLimits, PlaywrightDiscoverySession
+
+    class SyntheticPage:
+        url = "https://fau.simplesyllabus.com/en-US/syllabus-library"
+        first = property(lambda self: self)
+        selected = []
+        current = None
+        pending_group = None
+        typed_prefix = ""
+        keyboard = property(lambda self: self)
+        query = None
+        submitted = False
+        waits = 0
+
+        def goto(self, url, **kwargs):
+            assert url == self.url
+
+        def get_by_placeholder(self, *args, **kwargs): return self
+        def get_by_role(self, role, name=None, **kwargs):
+            self.current = name
+            return self
+        def is_checked(self, **kwargs): return self.current in ("Future", "Current") or self.current in self.selected
+        def click(self, **kwargs):
+            assert self.current != "Historic"
+            self.selected.append(self.current)
+
+        def wait_for(self, *, state, timeout):
+            assert state == "attached" and 0 < timeout <= 2000
+            assert self.pending_group == "Historic" and self.current == "checked_input"
+            self.selected.append(self.pending_group)
+            self.pending_group = None
+        get_by_label = get_by_placeholder
+        get_by_text = get_by_placeholder
+        def count(self): return 0
+        def locator(self, selector):
+            if selector == "label":
+                self.selected.append(self.current)
+            if selector.endswith(":checked"):
+                self.current = "checked_input"
+            return self
+        def filter(self, *, has=None, has_text=None):
+            if has_text is not None:
+                self.current = has_text.pattern.strip(r"^$\s*")
+            return self
+        def is_visible(self): return False
+        or_ = get_by_placeholder
+
+        def fill(self, query, **kwargs):
+            self.query = query
+
+        def press(self, key, **kwargs):
+            if key == "Space":
+                assert self.current == "Historic"
+                self.pending_group = self.current
+            elif key in ("m", "a", "p"):
+                self.typed_prefix += key
+            else:
+                self.submitted = key == "Enter"
+
+        def content(self):
+            return LIBRARY_HTML if self.waits else '<a href="/doc/unrelated/Fall-2026-CAP-4773-001">Other</a>'
+
+        def wait_for_timeout(self, timeout):
+            self.waits += 1
+
+    session = PlaywrightDiscoverySession.__new__(PlaywrightDiscoverySession)
+    from time import monotonic
+    session._deadline = monotonic() + 2
+    session._limits = DiscoveryLimits()
+    session._page = SyntheticPage()
+    session._responses = session._relevant_responses = session._access_denials = session._page_access_denials = 0
+    session._rate_limited = session._response_budget_exhausted = False
+    result = session.search("MAP 3305", matches=lambda html: exact_syllabus_candidates(
+        html, course_code="MAP3305", term_id="202608", section="003",
+    ))
+    assert result["status"] == "rendered"
+    assert session._page.query == "MAP 3305" and session._page.submitted
+    assert session._page.waits == 1
+    assert session._page.typed_prefix == "map"
+    assert "Historic" in session._page.selected and "MAP" in session._page.selected
+
+def test_reference_order_preserves_course_and_actual_source_scope():
+    from backend.syllabi.discovery import reference_candidate
+    html = """
+        <a href="/doc/future/Spring-2027-MAP-3305-003">Peele</a>
+        <a href="/doc/wrong/Fall-2026-MAP-3305C-003">Peele</a>
+        <a href="/doc/current/Fall-2026-MAP-3305-004">Other</a>
+        <a href="/doc/old/Spring-2026-MAP-3305-003">Other</a>
+        <a href="/doc/same/Fall-2025-MAP-3305-003">Russell Peele</a>
+    """
+    def choose(section, instructor):
+        return reference_candidate(html, "MAP 3305", "202608", section, instructor)["source_document_id"]
+    assert choose("003", "Peele, Russell") == "same"
+    assert choose("003", "") == "old"
+    assert choose("009", "") == "current"
+    assert reference_candidate(html, "MAP3310", "202608", "003") is None
+
+
+def test_timeout_with_visible_reference_never_substitutes_it(monkeypatch):
+    class TimedOut(FakeSession):
+        def search(self, query, *, matches):
+            return {"status": "discovery_timeout", "html": LIBRARY_HTML}
+    monkeypatch.setenv("SYLLABUS_AUTO_DISCOVERY_ENABLED", "true")
+    result = discover_exact_syllabus("MAP3305", "202701", "003", session_factory=TimedOut)
+    assert result["status"] == "discovery_timeout"
+    assert result["mapping"] is None

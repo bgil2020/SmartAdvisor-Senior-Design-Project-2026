@@ -1,10 +1,10 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { ApiError, getRuntimeConfig, sendConversationMessage, type ConversationRequest, type ConversationResponse, type RawSectionRecord } from '../services/api';
+import { ApiError, sendConversationMessage, type ConversationRequest, type ConversationResponse, type RawSectionRecord } from '../services/api';
 import { createConversation, deleteConversation, listConversationHistory, loadConversationMessages, saveConversationMessage, type ConversationSummary, type SavedConversationMessage } from '../services/conversationHistory';
 import { commonSelectedTerm, describeSelectedSections, formatTerm, normalizeTermInput, singleSelectedSourceContext, toConversationSections, type ConversationSectionContext } from '../utils/planningSelection';
 import { appendTranscriptEntry, isCurrentConversationEpoch } from '../utils/conversationState';
 import { historyFailureMessage, safeHistoryMetadata } from '../utils/conversationHistory';
-import { DEFAULT_CONVERSATION_REQUEST_TIMEOUT_MS, missingContextLabel, normalizeConversationRequestTimeoutMs, pendingMessagesForRequest, quickPromptsForSelection, responseDetailLabel, type InformationSourcesByCourse } from '../utils/conversationPresentation';
+import { DEFAULT_CONVERSATION_REQUEST_TIMEOUT_MS, conversationProgressLabel, missingContextLabel, normalizeConversationRequestTimeoutMs, quickPromptsForSelection, responseDetailLabel, type InformationSourcesByCourse } from '../utils/conversationPresentation';
 import { mergeSessionEvidence, type SessionEvidenceRecord, type SessionSourceContext } from '../utils/sessionEvidence';
 
 interface SyntheticProfile { student_id: string; name: string; major: string; work_hours: number; recent_difficulty: number; satisfied: 'yes' | 'mostly' | 'no'; recent_courses: string }
@@ -18,6 +18,7 @@ interface Props {
   defaultProfileId?: string; defaultWorkHours?: number; defaultDifficulty?: number;
   defaultSatisfaction?: 'yes' | 'mostly' | 'no'; defaultRecentCourses?: string;
   selectedSections?: RawSectionRecord[]; informationSourcesByCourse?: InformationSourcesByCourse; onOverrideHandoff?: (courseCode?: string) => void; accountId?: string | null;
+  configuredTimeoutMs?: number;
 }
 
 function safeSourceUrl(value: unknown): string | null {
@@ -70,7 +71,7 @@ function AssistantResponse({ entry, isLatest }: { entry: TranscriptEntry; isLate
 
 export const ConversationalAssistant: React.FC<Props> = ({
   defaultProfileId = SAMPLE_PROFILES[0].student_id, defaultWorkHours = 5, defaultDifficulty = 1,
-  defaultSatisfaction = 'yes', defaultRecentCourses = 'CDA4240C, CDA4102, MAC2313', selectedSections = [], informationSourcesByCourse, onOverrideHandoff, accountId = null,
+  defaultSatisfaction = 'yes', defaultRecentCourses = 'CDA4240C, CDA4102, MAC2313', selectedSections = [], informationSourcesByCourse, onOverrideHandoff, accountId = null, configuredTimeoutMs = DEFAULT_CONVERSATION_REQUEST_TIMEOUT_MS,
 }) => {
   const [message, setMessage] = useState('');
   const [studentId, setStudentId] = useState(defaultProfileId);
@@ -85,15 +86,14 @@ export const ConversationalAssistant: React.FC<Props> = ({
   const [sourceSection, setSourceSection] = useState('');
   const [transcript, setTranscript] = useState<TranscriptEntry[]>([]);
   const [loading, setLoading] = useState(false);
-  const [pendingQuestion, setPendingQuestion] = useState('');
-  const [pendingStage, setPendingStage] = useState(0);
+  const [pendingLabel, setPendingLabel] = useState('Waiting for the service…');
   const [error, setError] = useState<string | null>(null);
-  const [currentConversationId, setCurrentConversationId] = useState<string | null>(null);
+  const historyQueue = useRef<Promise<string | null>>(Promise.resolve(null));
   const [historyOpen, setHistoryOpen] = useState(false);
   const [historyLoading, setHistoryLoading] = useState(false);
   const [historyError, setHistoryError] = useState<string | null>(null);
   const [history, setHistory] = useState<ConversationSummary[]>([]);
-  const [requestTimeoutMs, setRequestTimeoutMs] = useState(DEFAULT_CONVERSATION_REQUEST_TIMEOUT_MS);
+  const requestTimeoutMs = normalizeConversationRequestTimeoutMs(configuredTimeoutMs);
   const [viewedConversation, setViewedConversation] = useState<ConversationSummary | null>(null);
   const [viewedMessages, setViewedMessages] = useState<SavedConversationMessage[]>([]);
   const [historyHeight, setHistoryHeight] = useState<number>(() => {
@@ -115,7 +115,6 @@ export const ConversationalAssistant: React.FC<Props> = ({
   const userReadOlderMessages = useRef(false);
   const currentSelection = useMemo(() => toConversationSections(selectedSections), [selectedSections]);
   const quickPrompts = useMemo(() => quickPromptsForSelection(currentSelection, informationSourcesByCourse), [currentSelection, informationSourcesByCourse]);
-  const pendingMessages = useMemo(() => pendingMessagesForRequest(pendingQuestion, currentSelection.length), [pendingQuestion, currentSelection.length]);
 
   useEffect(() => {
     const el = historyPanelRef.current;
@@ -126,7 +125,7 @@ export const ConversationalAssistant: React.FC<Props> = ({
         const newH = borderBox ? borderBox.blockSize : entry.contentRect.height;
         if (newH >= 160 && !historyExpanded) {
           setHistoryHeight((prev) => (Math.abs(prev - newH) > 4 ? newH : prev));
-          try { localStorage.setItem('smartadvisor_history_box_height', String(Math.round(newH))); } catch {}
+          try { localStorage.setItem('smartadvisor_history_box_height', String(Math.round(newH))); } catch { /* Keep the in-memory sizing. */ }
         }
       }
     });
@@ -149,7 +148,7 @@ export const ConversationalAssistant: React.FC<Props> = ({
       setHistoryHeight(nextH);
       try {
         localStorage.setItem('smartadvisor_history_box_height', String(Math.round(nextH)));
-      } catch {}
+      } catch { /* Keep the in-memory sizing. */ }
     };
 
     const handleMouseUp = () => {
@@ -178,7 +177,7 @@ export const ConversationalAssistant: React.FC<Props> = ({
       setHistoryHeight(nextH);
       try {
         localStorage.setItem('smartadvisor_history_box_height', String(Math.round(nextH)));
-      } catch {}
+      } catch { /* Keep the in-memory sizing. */ }
     };
 
     const handleTouchEnd = () => {
@@ -196,7 +195,7 @@ export const ConversationalAssistant: React.FC<Props> = ({
       e.preventDefault();
       setHistoryHeight((curr) => {
         const next = Math.max(160, curr - 25);
-        try { localStorage.setItem('smartadvisor_history_box_height', String(next)); } catch {}
+        try { localStorage.setItem('smartadvisor_history_box_height', String(next)); } catch { /* Keep the in-memory sizing. */ }
         return next;
       });
     } else if (e.key === 'ArrowDown') {
@@ -205,7 +204,7 @@ export const ConversationalAssistant: React.FC<Props> = ({
         const workspaceEl = transcriptRef.current?.closest('.conversation-workspace') as HTMLElement | null;
         const maxH = workspaceEl ? Math.max(200, workspaceEl.clientHeight - 200) : 750;
         const next = Math.min(maxH, curr + 25);
-        try { localStorage.setItem('smartadvisor_history_box_height', String(next)); } catch {}
+        try { localStorage.setItem('smartadvisor_history_box_height', String(next)); } catch { /* Keep the in-memory sizing. */ }
         return next;
       });
     }
@@ -213,17 +212,8 @@ export const ConversationalAssistant: React.FC<Props> = ({
 
   useEffect(() => { const container = transcriptRef.current; if (container && !userReadOlderMessages.current) container.scrollTop = container.scrollHeight; }, [transcript]);
   useEffect(() => {
-    let active = true;
-    void getRuntimeConfig()
-      .then((config) => { if (active) setRequestTimeoutMs(normalizeConversationRequestTimeoutMs(config.conversation_request_timeout_ms)); })
-      .catch(() => { /* Preserve the safe local default when runtime config is unavailable. */ });
-    return () => { active = false; };
+    return () => { pendingRequest.current?.abort(); };
   }, []);
-  useEffect(() => {
-    if (!loading) return;
-    const timer = window.setInterval(() => setPendingStage((current) => Math.min(current + 1, pendingMessages.length - 1)), 2200);
-    return () => window.clearInterval(timer);
-  }, [loading, pendingMessages.length]);
 
   const handleProfileChange = (profileId: string) => {
     setStudentId(profileId);
@@ -272,7 +262,7 @@ export const ConversationalAssistant: React.FC<Props> = ({
     pendingRequest.current = controller;
     userReadOlderMessages.current = false;
     setTranscript((current) => appendTranscriptEntry(current, { id: ++entryId.current, role: 'user', text: trimmed, selectionSnapshot }));
-    setMessage(''); setPendingQuestion(trimmed); setPendingStage(0); setLoading(true); setError(null);
+    setMessage(''); setPendingLabel('Waiting for the service…'); setLoading(true); setError(null);
     const recentCourses = recentCoursesInput.split(',').map((course) => course.trim()).filter(Boolean);
     const selectedTerm = commonSelectedTerm(selectionSnapshot);
     const manualTerm = normalizeTermInput(sourceTerm);
@@ -287,42 +277,65 @@ export const ConversationalAssistant: React.FC<Props> = ({
       session_evidence: sessionEvidence,
       session_context: sourceContext ?? (manualTerm || sourceSection.trim() ? { course_code: '', term_id: manualTerm ? String(manualTerm) : null, section: sourceSection.trim() || null } : selectedSourceContext),
     };
-    let persistedConversationId = currentConversationId;
     if (accountId) {
       setHistoryError(null);
-      try {
-        if (!persistedConversationId) {
-          persistedConversationId = await createConversation(accountId, trimmed);
-          setCurrentConversationId(persistedConversationId);
+      historyQueue.current = historyQueue.current.then(async (id) => {
+        const started = performance.now();
+        try {
+          id ??= await createConversation(accountId, trimmed);
+          await saveConversationMessage(accountId, id, 'user', trimmed, safeHistoryMetadata(null, selectionSnapshot));
+          if (import.meta.env.DEV) console.debug('[SmartAdvisor] saved user history', Math.round(performance.now() - started));
+        } catch (caught) {
+          if (isCurrentConversationEpoch(requestEpoch, sessionEpoch.current)) setHistoryError(historyFailureMessage(caught, 'write'));
+          if (import.meta.env.DEV) console.debug('[SmartAdvisor] user history save failed', Math.round(performance.now() - started));
         }
-        await saveConversationMessage(accountId, persistedConversationId, 'user', trimmed, safeHistoryMetadata(null, selectionSnapshot));
-      } catch (caught) {
-        setHistoryError(historyFailureMessage(caught, 'write'));
-      }
+        return id;
+      });
     }
+    const requestStarted = performance.now();
     try {
       const timeout = window.setTimeout(() => controller.abort('timeout'), requestTimeoutMs);
-      const response = await sendConversationMessage(payload, controller.signal).finally(() => window.clearTimeout(timeout));
+      const response = await sendConversationMessage(payload, controller.signal, (progress) => {
+        if (!isCurrentConversationEpoch(requestEpoch, sessionEpoch.current) || controller.signal.aborted) return;
+        const label = conversationProgressLabel(progress.stage);
+        if (label) setPendingLabel(label);
+        if (import.meta.env.DEV) console.debug('[SmartAdvisor] conversation', progress.request_id, progress.stage, progress.outcome, progress.elapsed_ms);
+      }).finally(() => window.clearTimeout(timeout));
       if (!isCurrentConversationEpoch(requestEpoch, sessionEpoch.current)) return;
       if (response.acquired_evidence?.length) setSessionEvidence((current) => mergeSessionEvidence(current, response.acquired_evidence ?? []));
       if (response.source_scope?.course_code) setSourceContext(response.source_scope);
       if (response.target_handler === 'online_override_eligibility_engine') onOverrideHandoff?.(response.extracted_courses[0]);
       setTranscript((current) => appendTranscriptEntry(current, { id: ++entryId.current, role: 'assistant', text: response.response_text, response, selectionSnapshot }));
-      if (accountId && persistedConversationId) {
-        void saveConversationMessage(accountId, persistedConversationId, 'assistant', response.response_text, safeHistoryMetadata(response, selectionSnapshot))
-          .catch((caught) => setHistoryError(historyFailureMessage(caught, 'write')));
+      if (accountId) {
+        historyQueue.current = historyQueue.current.then(async (id) => {
+          if (!id) return id;
+          const started = performance.now();
+          try {
+            await saveConversationMessage(accountId, id, 'assistant', response.response_text, safeHistoryMetadata(response, selectionSnapshot));
+            if (import.meta.env.DEV) console.debug('[SmartAdvisor] saved assistant history', Math.round(performance.now() - started));
+          } catch (caught) {
+            if (isCurrentConversationEpoch(requestEpoch, sessionEpoch.current)) setHistoryError(historyFailureMessage(caught, 'write'));
+            if (import.meta.env.DEV) console.debug('[SmartAdvisor] assistant history save failed', Math.round(performance.now() - started));
+          }
+          return id;
+        });
       }
     } catch (caught) {
       if (!isCurrentConversationEpoch(requestEpoch, sessionEpoch.current) || (controller.signal.aborted && controller.signal.reason !== 'timeout')) return;
       const detail = controller.signal.reason === 'timeout' ? 'The request timed out before the service completed.' : caught instanceof ApiError ? caught.message : 'Failed to communicate with the conversational service.';
       setError(detail);
       setTranscript((current) => appendTranscriptEntry(current, { id: ++entryId.current, role: 'assistant', text: detail, failed: true, selectionSnapshot }));
-    } finally { if (isCurrentConversationEpoch(requestEpoch, sessionEpoch.current)) setLoading(false); }
+    } finally {
+      if (import.meta.env.DEV) console.debug('[SmartAdvisor] browser request elapsed ms', Math.round(performance.now() - requestStarted));
+      if (pendingRequest.current === controller) pendingRequest.current = null;
+      if (isCurrentConversationEpoch(requestEpoch, sessionEpoch.current)) setLoading(false);
+    }
   };
 
   const clearChat = () => {
     sessionEpoch.current += 1; pendingRequest.current?.abort(); pendingRequest.current = null;
-    setTranscript([]); setSessionEvidence([]); setSourceContext(null); setSourceTerm(''); setSourceSection(''); setError(null); setLoading(false); setMessage(''); setCurrentConversationId(null);
+    historyQueue.current = Promise.resolve(null);
+    setTranscript([]); setSessionEvidence([]); setSourceContext(null); setSourceTerm(''); setSourceSection(''); setError(null); setLoading(false); setMessage('');
   };
 
   return (
@@ -458,7 +471,7 @@ export const ConversationalAssistant: React.FC<Props> = ({
         </article>)}
         {loading && <div className="chat-pending" role="status" aria-live="polite">
           <div className="pending-progress-track" aria-hidden="true"><span /></div>
-          <div className="pending-message"><span className="pending-dots" aria-hidden="true"><i /><i /><i /></span>{pendingMessages[pendingStage]}</div>
+          <div className="pending-message"><span className="pending-dots" aria-hidden="true"><i /><i /><i /></span>{pendingLabel}</div>
         </div>}
       </div>
       {error && <div className="conversation-error" role="alert">{error}</div>}

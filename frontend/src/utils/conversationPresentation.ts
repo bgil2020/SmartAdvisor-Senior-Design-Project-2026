@@ -69,20 +69,19 @@ export function quickPromptsForSelection(
   return prompts;
 }
 
-export function pendingMessagesForRequest(question: string, selectionCount: number): string[] {
-  const informational = /\b(syllabus|grading|grade|material|topics?|covered|learn|taught)\b/i.test(question);
-  const schedule = /\b(conflict|schedule|section|together)\b/i.test(question);
-  const middle = informational
-    ? selectionCount > 0
-      ? 'Looking for approved information for the selected course…'
-      : 'Resolving the course and its approved information source…'
-    : schedule
-      ? 'Running the schedule check against the selected sections…'
-      : 'Choosing the appropriate advising workflow…';
-  return [
-    selectionCount > 0 ? 'Checking your question and selected classes…' : 'Checking your question…',
-    middle,
-    'Validating the response and any supporting citations…',
-    'Finishing your answer…',
-  ];
+export function conversationProgressLabel(stage: string): string | undefined {
+  switch (stage) {
+    case 'routing': return 'Checking your question…';
+    case 'source_cache': return 'Checking for available source evidence…';
+    case 'saved_source': return 'Using previously retrieved source evidence…';
+    case 'source_queue': return 'Waiting for a source lookup…';
+    case 'library_search': return 'Searching the public syllabus library…';
+    case 'syllabus_fetch': return 'Opening the syllabus…';
+    case 'catalog_fetch': return 'Opening the official catalog description…';
+    case 'source_validation': return 'Validating the source…';
+    case 'retrieval': return 'Finding the relevant passages…';
+    case 'generation': return 'Generating an answer…';
+    case 'answer_validation': return 'Checking the answer against its citations…';
+    case 'excerpt_fallback': return 'Preparing cited source excerpts…';
+  }
 }

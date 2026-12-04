@@ -1,8 +1,14 @@
 import logging
+import asyncio
+import json
 import os
 import re
+from time import monotonic
 from typing import Any, Literal
+from uuid import uuid4
 from fastapi import APIRouter, HTTPException
+from fastapi.responses import StreamingResponse
+from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 from backend.session_evidence import (
     matching_records,
@@ -11,8 +17,10 @@ from backend.session_evidence import (
     validate_session_records,
 )
 from backend.rag.service import answer_information_records
-from backend.course_descriptions.runtime import acquire_exact_course_description
-from backend.syllabi.runtime import acquire_exact_syllabus
+from backend.course_descriptions.runtime import acquire_exact_course_description, _mapping as catalog_mapping
+from backend.syllabi.runtime import acquire_exact_syllabus, _mapping as syllabus_mapping
+from backend.conversation_progress import progress, progress_sink
+from backend.source_cache import cached_source, foreground_active, foreground_source_priority, prefetch_enabled, prefetch_slot
 
 logger = logging.getLogger(__name__)
 
@@ -198,13 +206,113 @@ def _source_context_for_request(
     if retained_course and retained_course != selected_course:
         return selected_context
     return {
-        key: session_context.get(key) or selected_context.get(key)
+        key: (session_context.get(key) or selected_context.get(key)) if not retained_course
+        else (selected_context.get(key) or session_context.get(key))
         for key in ("course_code", "term_id", "section")
     }
 
 
+class PrefetchSection(BaseModel):
+    course: str = Field(min_length=1, max_length=16)
+    term: str = Field(pattern=r"^\d{6}$")
+    section: str = Field(pattern=r"^[A-Za-z0-9]{1,4}$")
+
+
+def _source_enabled(category: str) -> bool:
+    if category == "course_description":
+        return os.getenv("CATALOG_ACQUISITION_ENABLED", "").lower() == "true"
+    return (
+        os.getenv("SYLLABUS_ACQUISITION_ENABLED", "").lower() == "true"
+        and os.getenv("ACQUISITION_BROWSER_MODE", "").lower() == "headed"
+    )
+
+
+def _acquire_source(category, course, term=None, section=None):
+    if category == "course_description":
+        acquire = lambda: acquire_exact_course_description(course)
+        key = (category, course)
+    else:
+        acquire = lambda: acquire_exact_syllabus(course, term, section)
+        key = (category, course, term, section)
+    return cached_source(key, acquire) if _source_enabled(category) else acquire()
+
+
+@router.post("/conversation/prefetch")
+def prefetch_section(req: PrefetchSection):
+    if not prefetch_enabled():
+        return {"status": "disabled"}
+    course = normalize_course_code(req.course)
+    if foreground_active() or not prefetch_slot.acquire(blocking=False):
+        return {"status": "busy"}
+    try:
+        require_signing_key()
+        outcomes = {}
+        if _source_enabled("course_description") and catalog_mapping(course):
+            outcomes["course_description"] = _acquire_source("course_description", course)["status"]
+        if not foreground_active() and _source_enabled("syllabus") and syllabus_mapping(course, req.term, req.section):
+            outcomes["syllabus"] = _acquire_source("syllabus", course, req.term, req.section)["status"]
+        return {"status": "complete", "sources": outcomes}
+    except RuntimeError:
+        return {"status": "unavailable"}
+    finally:
+        prefetch_slot.release()
+
+
+@router.post("/conversation/stream")
+async def stream_conversation(req: ConversationRequest):
+    if not req.message.strip():
+        raise HTTPException(status_code=400, detail="Message cannot be empty.")
+    request_id = uuid4().hex
+    started = monotonic()
+    loop = asyncio.get_running_loop()
+    events = asyncio.Queue()
+
+    def work():
+        def emit(stage, outcome, now):
+            event = {"type": "progress", "request_id": request_id, "stage": stage,
+                     "outcome": outcome, "elapsed_ms": round((now - started) * 1000)}
+            logger.info("Conversation %s %s %s %dms", request_id, stage, outcome, event["elapsed_ms"])
+            loop.call_soon_threadsafe(events.put_nowait, event)
+
+        token = progress_sink.set(emit)
+        try:
+            response = handle_conversation(req)
+            progress("complete", response.status)
+            return {"type": "result", "response": response.model_dump(mode="json")}
+        except Exception:
+            progress("complete", "error")
+            return {"type": "error"}
+        finally:
+            progress_sink.reset(token)
+
+    async def run():
+        result = await run_in_threadpool(work)
+        await events.put(result)
+
+    async def body():
+        worker = asyncio.create_task(run())
+        try:
+            while True:
+                event = await events.get()
+                yield json.dumps(event) + "\n"
+                if event["type"] != "progress":
+                    return
+        finally:
+            # The bounded synchronous worker still owns source/browser cleanup.
+            if worker.done():
+                worker.result()
+
+    return StreamingResponse(body(), media_type="application/x-ndjson",
+                             headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
+
+
 @router.post("/conversation", response_model=ConversationResponse)
 def handle_conversation(req: ConversationRequest):
+    with foreground_source_priority():
+        return _handle_conversation(req)
+
+
+def _handle_conversation(req: ConversationRequest):
     """
     Evaluates student prompt using conversational parser (deterministic or hybrid Gemini)
     and deterministic response policy.
@@ -216,6 +324,7 @@ def handle_conversation(req: ConversationRequest):
         raise HTTPException(status_code=400, detail="Message cannot be empty.")
 
     # Execute parser (hybrid with automatic fallback, or deterministic)
+    progress("routing")
     parsed_result = parse_query(message, context=req.model_dump())
     policy_resp = build_conversation_response(message, parsed_result=parsed_result)
 
@@ -289,6 +398,7 @@ def handle_conversation(req: ConversationRequest):
                     extracted_courses=extracted_courses,
                     explanation_limitations=["Session evidence was not accepted."],
                 )
+        progress("source_cache")
         valid_records, evidence_errors = validate_session_records(req.session_evidence)
         selected_context = _selected_source_context(
             req.selected_sections or req.sections,
@@ -326,10 +436,21 @@ def handle_conversation(req: ConversationRequest):
             and bool(scope.get("term_id"))
             and bool(scope.get("section"))
         )
-        syllabus_question = bool(
-            re.search(r"\b(syllabus|grading|grade|assignment|exam|attendance|instructor|textbook|due date|office hours)\b", message, re.I)
-            or any(record.get("record_category") == "syllabus" for record in scoped_records)
-            or automatic_syllabus
+        syllabus_specific = bool(re.search(
+            r"\b(syllabus|grading|grades?|assignments?|exams?|attendance|instructor|textbooks?|due dates?|office hours)\b",
+            message, re.I,
+        ))
+        retained_syllabus = any(record.get("record_category") == "syllabus" for record in scoped_records)
+        retained_description = any(record.get("record_category") == "course_description" for record in scoped_records)
+        catalog_available = _source_enabled("course_description") and catalog_mapping(scope["course_code"])
+        exact_scope = scope.get("term_id") and scope.get("section")
+        mapped_syllabus = exact_scope and _source_enabled("syllabus") and syllabus_mapping(
+            scope["course_code"], scope["term_id"], scope["section"],
+        )
+        syllabus_question = syllabus_specific or (
+            not retained_description and (retained_syllabus or (
+                not catalog_available and (automatic_syllabus or mapped_syllabus)
+            ))
         )
         source_category = "syllabus" if syllabus_question else "course_description"
         matches = [
@@ -344,11 +465,14 @@ def handle_conversation(req: ConversationRequest):
             "session_evidence_reused": bool(matches),
         }
         acquired: list[dict[str, Any]] = []
+        if matches:
+            progress("saved_source", "session_hit")
         acquisition: dict[str, Any] = {
             "status": "not_needed",
             "additional_source_acquisitions": 0,
             **evidence_acceptance,
         }
+        reference = None
         if not matches:
             if source_category == "syllabus" and (not scope.get("term_id") or not scope.get("section")):
                 return _build_response(
@@ -375,10 +499,8 @@ def handle_conversation(req: ConversationRequest):
                         extracted_courses=extracted_courses, source_scope=scope,
                         explanation_limitations=["Session evidence was not acquired."],
                     )
-            if source_category == "syllabus":
-                result = acquire_exact_syllabus(scope["course_code"], scope["term_id"], scope["section"])
-            else:
-                result = acquire_exact_course_description(scope["course_code"])
+            result = _acquire_source(source_category, scope["course_code"], scope.get("term_id"), scope.get("section"))
+            progress("source_result", result.get("status", "unknown"))
             acquisition = {
                 **{key: value for key, value in result.items() if key != "record"},
                 **evidence_acceptance,
@@ -395,6 +517,8 @@ def handle_conversation(req: ConversationRequest):
             if result.get("record"):
                 acquired = [result["record"]]
                 matches = acquired
+                if acquisition.get("source_discovery", {}).get("status") == "reference_source_selected":
+                    reference = acquired[0]
             elif result.get("status") in {"disabled", "headed_mode_not_selected", "no_exact_approved_mapping", "no_exact_source_match", "unsupported_term"}:
                 source_label = "syllabus" if source_category == "syllabus" else "course-information source"
                 if result.get("status") == "no_exact_source_match":
@@ -422,6 +546,10 @@ def handle_conversation(req: ConversationRequest):
                 acquisition_status = str(result.get("status") or "unknown")
                 failure_text = {
                     "discovery_error": "The public syllabus library search could not complete.",
+                    "discovery_timeout": "The public syllabus library did not finish searching in time.",
+                    "discovery_results_unconfirmed": "The public syllabus library did not show a confirmed result for that section.",
+                    "source_queue_timeout": "The source lookup was still busy when this request stopped waiting.",
+                    "acquisition_budget_exhausted": "The configured source lookup budget has been used.",
                     "discovery_response_budget_exhausted": "The public syllabus library exceeded the bounded response limit before an exact match was established.",
                     "discovery_response_too_large": "The public syllabus library response exceeded the bounded size limit.",
                     "source_access_denied": "The public syllabus library did not provide an anonymously accessible exact match.",
@@ -439,8 +567,8 @@ def handle_conversation(req: ConversationRequest):
             message,
             matches,
             course_codes=[scope["course_code"]],
-            term_id=scope.get("term_id"),
-            section=scope.get("section"),
+            term_id=reference["term_scope"]["term_id"] if reference else scope.get("term_id"),
+            section=reference["section_scope"]["section"] if reference else scope.get("section"),
         )
         citations = [
             {
@@ -452,8 +580,17 @@ def handle_conversation(req: ConversationRequest):
         response_text = rag.answer
         if rag.status == "no_relevant_evidence":
             response_text = (
-                "The matching source is already retained in this session, but it does not contain "
-                "enough clearly matching information to answer that question. I did not refetch it."
+                "The validated source did not contain enough clearly matching information "
+                "to answer that question."
+            )
+            if evidence_acceptance["session_evidence_reused"]:
+                response_text += " I did not refetch it."
+        if reference:
+            response_text = (
+                f"Reference syllabus only: {reference['course_code']}, {reference['term_scope']['term_name']}, "
+                f"section {reference['section_scope']['section']}. An exact syllabus for your selection was unavailable. "
+                "The information below applies to the cited offering. Confirm current requirements with your instructor.\n\n"
+                + response_text
             )
         return _build_response(
             status="grounded_answer",

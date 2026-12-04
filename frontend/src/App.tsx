@@ -8,6 +8,8 @@ import SemesterHistory from './components/SemesterHistory';
 import { supabase, supabaseConfigured } from './lib/supabase';
 import {
   getCourses,
+  getRuntimeConfig,
+  prefetchConversationSource,
   getSections,
   getAlternatives,
   checkCompatibility,
@@ -28,7 +30,7 @@ import {
 } from './utils/scheduleUtils';
 import { MOCK_SECTIONS } from './types/schedule';
 import { pathForView, viewFromPath, type AppView } from './utils/viewRouting';
-import { addSelectedSectionGroup, removeSelectedSection } from './utils/planningSelection';
+import { addSelectedSectionGroup, removeSelectedSection, toConversationSections } from './utils/planningSelection';
 
 // --- Supplied Synthetic Student Profiles (from Synthetic Profiles.xlsx) ---
 interface SyntheticProfile {
@@ -140,7 +142,7 @@ export default function App() {
       setChatSplitRatio(clamped);
       try {
         localStorage.setItem('smartadvisor_chat_split_ratio', String(Math.round(clamped)));
-      } catch {}
+      } catch { /* Keep the in-memory sizing. */ }
     };
 
     const handleMouseUp = () => {
@@ -167,7 +169,7 @@ export default function App() {
       setChatSplitRatio(clamped);
       try {
         localStorage.setItem('smartadvisor_chat_split_ratio', String(Math.round(clamped)));
-      } catch {}
+      } catch { /* Keep the in-memory sizing. */ }
     };
 
     const handleTouchEnd = () => {
@@ -187,7 +189,7 @@ export default function App() {
         const next = Math.max(25, prev - 3);
         try {
           localStorage.setItem('smartadvisor_chat_split_ratio', String(Math.round(next)));
-        } catch {}
+        } catch { /* Keep the in-memory sizing. */ }
         return next;
       });
     } else if (e.key === 'ArrowRight') {
@@ -196,7 +198,7 @@ export default function App() {
         const next = Math.min(75, prev + 3);
         try {
           localStorage.setItem('smartadvisor_chat_split_ratio', String(Math.round(next)));
-        } catch {}
+        } catch { /* Keep the in-memory sizing. */ }
         return next;
       });
     }
@@ -276,6 +278,32 @@ export default function App() {
 
   // Student's proposed schedule of selected sections
   const [selectedSections, setSelectedSections] = useState<RawSectionRecord[]>([]);
+  const [runtimeConfig, setRuntimeConfig] = useState<Awaited<ReturnType<typeof getRuntimeConfig>>>();
+  useEffect(() => {
+    let active = true;
+    void getRuntimeConfig().then((config) => {
+      if (active) setRuntimeConfig(config);
+    }).catch(() => { /* Chat uses the default runtime settings. */ });
+    return () => { active = false; };
+  }, []);
+  useEffect(() => {
+    if (!runtimeConfig?.source_prefetch_enabled || (supabaseConfigured && !accountId) || !selectedSections.length) return;
+    const controller = new AbortController();
+    const timer = window.setTimeout(async () => {
+      for (const section of toConversationSections(selectedSections)) {
+        if (controller.signal.aborted) break;
+        if (!/^\d{6}$/.test(String(section.term)) || !section.section) continue;
+        const started = performance.now();
+        try {
+          const result = await prefetchConversationSource(section, controller.signal);
+          if (import.meta.env.DEV) console.debug('[SmartAdvisor] source prefetch', result.status, result.sources, Math.round(performance.now() - started));
+        } catch {
+          if (!controller.signal.aborted && import.meta.env.DEV) console.debug('[SmartAdvisor] source prefetch failed');
+        }
+      }
+    }, 850);
+    return () => { window.clearTimeout(timer); controller.abort(); };
+  }, [accountId, runtimeConfig?.source_prefetch_enabled, selectedSections]);
 
   // Demo toggle: show mock schedule data when desired
   const [showDemoSchedule, setShowDemoSchedule] = useState(false);
@@ -1668,6 +1696,7 @@ onClick={async () => {
               selectedSections={selectedSections}
               informationSourcesByCourse={informationSourcesByCourse}
               accountId={accountId}
+              configuredTimeoutMs={runtimeConfig?.conversation_request_timeout_ms}
               onOverrideHandoff={handleOverrideHandoff}
             />
           </div>

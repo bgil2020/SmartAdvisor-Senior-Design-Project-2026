@@ -1,21 +1,18 @@
-"""Bounded discovery of exact FAU Simple Syllabus document identities.
-
-Discovery searches the public, rendered syllabus library.  It never constructs a
-document ID, calls a private API, or treats a fuzzy course-name result as an
-approved source.  The first result is selected only after exact course, term,
-and section filtering; the normal document parser validates that identity again.
-"""
+"""Bounded public library search for exact syllabi and labeled same-course references."""
 from __future__ import annotations
 
 import os
+import math
 import re
 import time
 from dataclasses import dataclass
+from html import escape
 from html.parser import HTMLParser
 from typing import Any, Callable
-from urllib.parse import parse_qsl, urlencode, unquote, urljoin, urlparse, urlunparse
+from urllib.parse import unquote, urljoin, urlparse, urlunparse
 
 from backend.course_descriptions.models import normalize_course_code
+from backend.conversation_progress import progress
 from .playwright_driver import resolve_browser_executable
 
 LIBRARY_URL = "https://fau.simplesyllabus.com/en-US/syllabus-library"
@@ -78,70 +75,53 @@ def _canonical_document_url(href: str, *, base_url: str = LIBRARY_URL) -> tuple[
     match = re.fullmatch(r"/(?:en-US/)?doc/([A-Za-z0-9_-]+)/([^/]+)", parsed.path)
     if not match:
         return None
-    query = dict(parse_qsl(parsed.query, keep_blank_values=True))
-    query["mode"] = "view"
-    canonical = urlunparse(("https", ALLOWED_HOST, parsed.path, "", urlencode(query), ""))
+    if parsed.netloc != ALLOWED_HOST:
+        return None
+    canonical = urlunparse(("https", ALLOWED_HOST, parsed.path, "", "mode=view", ""))
     return canonical, match.group(1), unquote(match.group(2))
 
 
-def _identity_matches(slug_and_text: str, *, course_code: str, term_id: str, section: str) -> bool:
-    course = normalize_course_code(course_code)
-    term_name = term_name_from_id(term_id)
-    section_value = str(section).strip().upper()
-    if not course or not term_name or not section_value:
-        return False
-    course_parts = re.fullmatch(r"([A-Z]+)(\d+[A-Z]*)", course)
-    if not course_parts:
-        return False
-    visible = re.sub(r"[^A-Z0-9]+", " ", slug_and_text.upper())
-    exact_course = re.search(
-        rf"(?:^|\s){re.escape(course_parts.group(1))}\s*{re.escape(course_parts.group(2))}(?:\s|$)",
-        visible,
-    )
-    if not exact_course or normalize_course_code(term_name) not in normalize_course_code(visible):
-        return False
-    # Section must be a distinct token rather than an arbitrary number inside a
-    # course title or document ID.
-    return bool(re.search(rf"(?:^|\s){re.escape(section_value)}(?:\s|$)", visible))
-
-
-def exact_syllabus_candidates(
-    html: str,
-    *,
-    course_code: str,
-    term_id: str,
-    section: str,
-    base_url: str = LIBRARY_URL,
-) -> list[dict[str, Any]]:
-    """Return rendered document links matching all requested identity fields."""
+def _course_documents(html: str, course_code: str, base_url: str = LIBRARY_URL):
     parser = _DocumentLinkParser()
     parser.feed(html)
     parser.close()
-    matches: list[dict[str, Any]] = []
-    seen: set[str] = set()
-    for href, anchor_text in parser.links:
-        parsed = _canonical_document_url(href, base_url=base_url)
-        if not parsed:
+    course = normalize_course_code(course_code)
+    seen = set()
+    for href, card_text in parser.links:
+        link = _canonical_document_url(href, base_url=base_url)
+        if not link:
             continue
-        view_url, document_id, slug = parsed
-        if view_url in seen or not _identity_matches(
-            f"{slug} {anchor_text}",
-            course_code=course_code,
-            term_id=term_id,
-            section=section,
-        ):
+        url, doc, slug = link
+        identity = re.fullmatch(
+            r"(Spring|Summer|Fall)-(\d{4})-(?:\d+-(?:(?:Full|Half|First|Second|Short)-Term|"
+            r"(?:First|Second|Third|Fourth)(?:-\d+-Week|-Half)-Term|Intersession)-)?"
+            r"([A-Z]+)-?(\d+[A-Z]*)-([A-Z0-9]+)(?:-.*)?", slug, re.I,
+        )
+        if not identity or doc in seen:
             continue
-        seen.add(view_url)
-        matches.append({
-            "course_code": normalize_course_code(course_code),
-            "term_id": str(term_id),
-            "term_name": term_name_from_id(str(term_id)),
-            "section": str(section),
-            "source_document_id": document_id,
-            "view_url": view_url,
-            "discovered_from": base_url,
-        })
-    return matches
+        season, year, subject, number, section = identity.groups()
+        if (subject + number).upper() != course:
+            continue
+        term = year + next(code for code, name in _TERM_SEASONS.items() if name.lower() == season.lower())
+        seen.add(doc)
+        yield {"course_code": course, "term_id": term, "term_name": term_name_from_id(term),
+               "section": section.upper(), "source_document_id": doc, "view_url": url,
+               "discovered_from": base_url}, card_text
+
+
+def exact_syllabus_candidates(html, *, course_code, term_id, section, base_url=LIBRARY_URL):
+    return [doc for doc, _ in _course_documents(html, course_code, base_url)
+            if doc["term_id"] == str(term_id) and doc["section"] == str(section).strip().upper()]
+
+
+def reference_candidate(html, course_code, term_id, section, instructor=""):
+    def priority(item):
+        doc, text = item
+        names = re.findall(r"[a-z]+", instructor.lower())
+        same_instructor = bool(names) and all(name in re.findall(r"[a-z]+", text.lower()) for name in names)
+        return (doc["section"] == section, doc["term_id"] == term_id, same_instructor, doc["term_id"])
+    eligible = [item for item in _course_documents(html, course_code) if item[0]["term_id"] <= term_id]
+    return max(eligible, key=priority)[0] if eligible else None
 
 
 @dataclass(frozen=True)
@@ -151,7 +131,7 @@ class DiscoveryLimits:
     max_rendered_html_bytes: int = 2 * 1024 * 1024
 
     def __post_init__(self) -> None:
-        if self.timeout_seconds <= 0 or self.total_response_budget < 1 or self.max_rendered_html_bytes < 1024:
+        if not math.isfinite(self.timeout_seconds) or self.timeout_seconds <= 0 or self.total_response_budget < 1 or self.max_rendered_html_bytes < 1024:
             raise ValueError("Discovery limits must be positive")
 
 
@@ -161,15 +141,22 @@ class PlaywrightDiscoverySession:
     def __init__(self, *, visible: bool, limits: DiscoveryLimits):
         from playwright.sync_api import sync_playwright
 
+        self._deadline = time.monotonic() + limits.timeout_seconds
         self._pw = sync_playwright().start()
         try:
             resolved = resolve_browser_executable(self._pw.chromium.executable_path)
-            self._browser = self._pw.chromium.launch(executable_path=str(resolved.path), headless=not visible)
+            self._browser = self._pw.chromium.launch(
+                executable_path=str(resolved.path), headless=not visible, timeout=self._remaining_ms(),
+            )
+            try:
+                self._context = self._browser.new_context()
+                self._page = self._context.new_page()
+            except BaseException:
+                self._browser.close()
+                raise
         except BaseException:
             self._pw.stop()
             raise
-        self._context = self._browser.new_context()
-        self._page = self._context.new_page()
         self._limits = limits
         self._responses = 0
         self._relevant_responses = 0
@@ -193,44 +180,135 @@ class PlaywrightDiscoverySession:
             self._rate_limited = True
         if self._relevant_responses >= self._limits.total_response_budget:
             self._response_budget_exhausted = True
-        if self._rate_limited or self._response_budget_exhausted:
+        if self._page_access_denials or self._rate_limited or self._response_budget_exhausted:
             try:
                 self._page.evaluate("window.stop()")
             except Exception:
                 pass
 
-    def search(self, query: str) -> dict[str, Any]:
-        timeout_ms = max(1_000, int(self._limits.timeout_seconds * 1_000))
-        started = time.monotonic()
-        self._page.goto(LIBRARY_URL, wait_until="domcontentloaded", timeout=timeout_ms)
-        search = self._page.get_by_placeholder(re.compile(r"looking for something", re.I)).first
-        if search.count() == 0:
-            search = self._page.get_by_role("textbox", name=re.compile(r"search", re.I)).first
-        if search.count() == 0:
-            search = self._page.locator('input[type="search"], input').first
-        search.fill(query, timeout=timeout_ms)
-        search.press("Enter", timeout=timeout_ms)
-        self._page.wait_for_timeout(min(750, timeout_ms))
-        remaining_ms = max(1_000, timeout_ms - int((time.monotonic() - started) * 1000))
-        try:
-            self._page.locator('a[href*="/doc/"]').first.wait_for(
-                state="attached",
-                timeout=min(10_000, remaining_ms),
+    def _remaining_ms(self) -> int:
+        remaining = int((self._deadline - time.monotonic()) * 1000)
+        if remaining < 1:
+            raise TimeoutError
+        return remaining
+
+    def _prepare_filters(self, query):
+        page = self._page
+        progress("library_search", "opening_term_dropdown")
+        page.locator('app-term-selector-advanced mat-select[role="combobox"]').click(timeout=self._remaining_ms())
+        for group in ("Current", "Future", "Historic"):
+            progress("library_search", f"term_group_{group.lower()}")
+            fieldset = page.locator("fieldset:visible").filter(
+                has=page.locator("legend").filter(has_text=re.compile(rf"^\s*{group}\s*$")),
             )
-        except Exception:
-            # A no-result page is a valid rendered outcome. Exact matching below
-            # distinguishes it from access denial or rate limiting.
+            header = fieldset.locator("mat-checkbox").first
+            progress("library_search", f"reading_term_group_{group.lower()}")
+            box = header.locator('input[type="checkbox"]')
+            if not box.is_checked(timeout=self._remaining_ms()):
+                progress("library_search", f"selecting_term_group_{group.lower()}")
+                box.press("Space", timeout=self._remaining_ms())
+                progress("library_search", f"waiting_for_term_group_{group.lower()}")
+                header.locator('input[type="checkbox"]:checked').wait_for(
+                    state="attached", timeout=self._remaining_ms(),
+                )
+                self._check_library_access()
+        page.keyboard.press("Escape")
+        progress("library_search", "subject_filter")
+        subject_control = page.locator('app-subject-selector mat-select[role="combobox"]')
+        if not subject_control.is_visible():
+            progress("library_search", "opening_filters_panel")
+            page.get_by_role("button", name=re.compile("filters", re.I)).click(timeout=self._remaining_ms())
+        progress("library_search", "opening_subject_dropdown")
+        subject_control.click(timeout=self._remaining_ms())
+        subject, number = query.split()
+        option = page.get_by_role("option", name=subject, exact=True)
+        if not option.count():
+            progress("library_search", "typing_subject_prefix")
+            for character in subject.lower():
+                subject_control.press(character, timeout=self._remaining_ms())
+        progress("library_search", "selecting_subject_option")
+        option.click(timeout=self._remaining_ms())
+        number_control = page.locator('app-course-number-selector mat-select[role="combobox"]')
+        if number_control.count() and number_control.is_visible() and number_control.is_enabled():
+            progress("library_search", "course_number_filter")
+            number_control.click(timeout=self._remaining_ms())
+            option = page.get_by_role("option", name=number, exact=True)
+            if option.count():
+                option.click(timeout=self._remaining_ms())
+            else:
+                page.keyboard.press("Escape")
+
+    def search(self, query: str, *, matches) -> dict[str, Any]:
+        from playwright.sync_api import TimeoutError as BrowserTimeout
+
+        started = time.monotonic()
+        html = ""
+        status = "discovery_timeout"
+        try:
+            self._page.goto(LIBRARY_URL, wait_until="domcontentloaded", timeout=self._remaining_ms())
+            self._check_library_access()
+            self._prepare_filters(query)
+            label = re.compile(r"looking for something|search", re.I)
+            search = self._page.get_by_label(label).or_(self._page.get_by_placeholder(re.compile(r"looking for something", re.I))).or_(
+                self._page.get_by_role("textbox", name=label),
+            ).or_(self._page.locator('input[type="search"]')).first
+            progress("library_search", "search_input")
+            search.fill(query, timeout=self._remaining_ms())
+            search.press("Enter", timeout=self._remaining_ms())
+            progress("library_search", "waiting_for_exact_result")
+            stable_since = time.monotonic()
+            previous = None
+            scanned = {}
+            expected_start = 1
+            total_expected = None
+            while True:
+                self._remaining_ms()
+                self._check_library_access()
+                html = self._page.content()
+                if len(html.encode("utf-8")) > self._limits.max_rendered_html_bytes:
+                    status = "discovery_response_too_large"
+                    break
+                if matches(html):
+                    status = "rendered"
+                    break
+                # A fallback needs a complete, settled list for this course.
+                pager = self._page.get_by_text(re.compile(r"^\d+\s*[-\u2013]\s*\d+\s+of\s+\d+$"))
+                if pager.count() == 1:
+                    start, end, total = map(int, re.findall(r"\d+", pager.inner_text(timeout=self._remaining_ms())))
+                    docs = {doc["view_url"]: text for doc, text in _course_documents(html, query)}
+                    snapshot = (start, end, total, tuple(docs))
+                    if snapshot != previous:
+                        previous, stable_since = snapshot, time.monotonic()
+                    elif (start == expected_start and end - start + 1 == len(docs)
+                          and total_expected in (None, total) and time.monotonic() - stable_since >= 1):
+                        scanned.update(docs)
+                        if len(scanned) != end:
+                            status = "discovery_results_unconfirmed"
+                            break
+                        if sum(len(url.encode()) + len(text.encode()) for url, text in scanned.items()) > self._limits.max_rendered_html_bytes:
+                            status = "discovery_response_too_large"
+                            break
+                        if end == total:
+                            html = "".join(f'<a href="{escape(url, quote=True)}">{escape(text)}</a>'
+                                           for url, text in scanned.items())
+                            status = "rendered"
+                            break
+                        progress("library_search", "next_results_page")
+                        self._page.get_by_role("button", name=re.compile("next page", re.I)).click(timeout=self._remaining_ms())
+                        expected_start, total_expected = end + 1, total
+                status = "discovery_results_unconfirmed"
+                self._page.wait_for_timeout(min(200, self._remaining_ms()))
+        except (BrowserTimeout, TimeoutError):
             pass
-        html = self._page.content()
-        rendered_bytes = len(html.encode("utf-8"))
+        except PermissionError:
+            status = "source_access_denied"
         if self._rate_limited:
             status = "source_rate_limited"
         elif self._response_budget_exhausted:
             status = "discovery_response_budget_exhausted"
-        elif rendered_bytes > self._limits.max_rendered_html_bytes:
-            status = "discovery_response_too_large"
-        else:
-            status = "rendered"
+        elif self._page_access_denials:
+            status = "source_access_denied"
+        rendered_bytes = len(html.encode("utf-8"))
         return {
             "status": status,
             "html": html if status == "rendered" else "",
@@ -242,6 +320,14 @@ class PlaywrightDiscoverySession:
             "logical_navigations": 1,
             "duration_ms": round((time.monotonic() - started) * 1000),
         }
+
+    def _check_library_access(self):
+        url = urlparse(self._page.url)
+        if (
+            url.scheme != "https" or url.netloc != ALLOWED_HOST or "login" in url.path.lower()
+            or self._page_access_denials or self._rate_limited or self._response_budget_exhausted
+        ):
+            raise PermissionError
 
     def close(self) -> None:
         try:
@@ -258,6 +344,7 @@ def discover_exact_syllabus(
     term_id: str,
     section: str,
     *,
+    instructor: str = "",
     session_factory: Callable[..., Any] = PlaywrightDiscoverySession,
 ) -> dict[str, Any]:
     """Find and select the first rendered result with exact requested identity."""
@@ -271,30 +358,41 @@ def discover_exact_syllabus(
         total_response_budget=max(1, int(os.getenv("SYLLABUS_DISCOVERY_MAX_RESPONSES", "60"))),
         max_rendered_html_bytes=max(1024, int(os.getenv("SYLLABUS_DISCOVERY_MAX_RENDERED_HTML_BYTES", str(2 * 1024 * 1024)))),
     )
-    session = session_factory(visible=True, limits=limits)
+    def candidates(html):
+        return exact_syllabus_candidates(html, course_code=course_code, term_id=str(term_id), section=str(section))
+
+    session = None
     try:
-        result = session.search(display_course_code(course_code))
+        progress("library_search", "opening_library")
+        session = session_factory(visible=True, limits=limits)
+        result = session.search(display_course_code(course_code), matches=candidates)
     except Exception as exc:
+        progress("library_search_error", type(exc).__name__)
         return {"status": "discovery_error", "mapping": None, "logical_navigations": 1, "error_type": type(exc).__name__}
     finally:
-        session.close()
+        if session is not None:
+            session.close()
     diagnostics = {key: value for key, value in result.items() if key != "html"}
     if result.get("status") != "rendered":
         return {**diagnostics, "mapping": None}
-    candidates = exact_syllabus_candidates(
-        str(result.get("html", "")),
-        course_code=course_code,
-        term_id=str(term_id),
-        section=str(section),
-    )
-    if not candidates:
+    matches = candidates(str(result.get("html", "")))
+    if not matches:
         if int(result.get("page_access_denials") or 0) > 0:
             return {**diagnostics, "status": "source_access_denied", "mapping": None, "exact_match_count": 0}
+        if not instructor and any(_course_documents(result.get("html", ""), course_code)):
+            from backend.scheduling_service import get_course_catalog, resolve_section
+            row, _, _ = resolve_section(get_course_catalog(), {"course": course_code, "section": section}, term=term_id)
+            if row is not None:
+                instructor = str(row.get("INSTRUCTOR") or "")
+        reference = reference_candidate(result.get("html", ""), course_code, str(term_id), str(section), instructor)
+        if reference:
+            return {**diagnostics, "status": "reference_source_selected", "mapping": reference,
+                    "exact_match_count": 0, "selection_strategy": "same_course_reference"}
         return {**diagnostics, "status": "no_exact_source_match", "mapping": None, "exact_match_count": 0}
     return {
         **diagnostics,
         "status": "exact_source_selected",
-        "mapping": candidates[0],
-        "exact_match_count": len(candidates),
+        "mapping": matches[0],
+        "exact_match_count": len(matches),
         "selection_strategy": "first_exact_course_term_section_match",
     }

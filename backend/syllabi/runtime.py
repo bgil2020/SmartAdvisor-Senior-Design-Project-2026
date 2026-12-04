@@ -11,6 +11,7 @@ from typing import Any
 
 from backend.course_descriptions.models import utc_now
 from backend.acquisition_budget import claim_test_budget
+from backend.conversation_progress import progress
 from backend.session_evidence import attach_provenance
 from .parser import SyllabusParseError, parse_rendered_syllabus
 from .browser_probe import BrowserProbeLimits, probe_browser_session
@@ -46,7 +47,14 @@ def acquire_exact_syllabus(course_code: str, term_id: str, section: str) -> dict
             future = Future()
             _inflight[key] = future
     if not owner:
-        return future.result(timeout=float(os.getenv("ACQUISITION_TIMEOUT_SECONDS", "25")) + 5)
+        progress("source_queue", "joined")
+        timeout = float(os.getenv("ACQUISITION_TIMEOUT_SECONDS", "20")) + float(
+            os.getenv("SYLLABUS_DISCOVERY_TIMEOUT_SECONDS", "20")
+        ) + 10
+        try:
+            return {**future.result(timeout=timeout), "request_count": 0, "application_acquisition_attempts": 0, "coalesced": True}
+        except TimeoutError:
+            return {"status": "source_queue_timeout", "record": None, "request_count": 0}
     try:
         budget = claim_test_budget("syllabus")
         if not budget["allowed"]:
@@ -64,7 +72,14 @@ def acquire_exact_syllabus(course_code: str, term_id: str, section: str) -> dict
                 "selection_strategy": "tracked_exact_mapping",
             }
             if mapping is None:
-                discovery = discover_exact_syllabus(course_code, term_id, section)
+                progress("source_queue")
+                if _browser_slot.acquire(timeout=5):
+                    try:
+                        discovery = discover_exact_syllabus(course_code, term_id, section)
+                    finally:
+                        _browser_slot.release()
+                else:
+                    discovery = {"status": "source_queue_timeout", "logical_navigations": 0}
                 mapping = discovery.get("mapping")
             if mapping is None:
                 status = str(discovery.get("status") or "no_exact_approved_mapping")
@@ -104,7 +119,14 @@ def _run_mapping(mapping: dict[str, Any]) -> dict[str, Any]:
     maximum_html_bytes = max(1024, int(os.getenv("ACQUISITION_MAX_RENDERED_HTML_BYTES", str(2 * 1024 * 1024))))
     readiness_text = os.getenv("ACQUISITION_READINESS_TEXT", "Course Evaluation Method")
     started = time.monotonic()
-    with _browser_slot:
+    progress("source_queue")
+    if not _browser_slot.acquire(timeout=5):
+        return {
+            "status": "source_queue_timeout", "record": None, "request_count": 0,
+            "duration_ms": round((time.monotonic() - started) * 1000), "cleanup": "not_started",
+        }
+    try:
+        progress("syllabus_fetch")
         session = PlaywrightSession(
             document_id=str(mapping["source_document_id"]),
             readiness_text=readiness_text,
@@ -124,10 +146,13 @@ def _run_mapping(mapping: dict[str, Any]) -> dict[str, Any]:
         }
         if probe_status != "anonymous_full_document":
             return {**observations, "status": probe_status, "record": None, "request_count": probe["logical_navigations"], "duration_ms": round((time.monotonic() - started) * 1000)}
+        progress("source_validation")
         candidate_status, record = _parse_and_validate_candidate(session.last_html, mapping, session.final_url)
         if candidate_status != "acquired":
             return {**observations, "status": candidate_status, "record": None, "request_count": probe["logical_navigations"], "duration_ms": round((time.monotonic() - started) * 1000)}
         return {**observations, "status": "acquired", "record": attach_provenance(record), "request_count": probe["logical_navigations"], "duration_ms": round((time.monotonic() - started) * 1000)}
+    finally:
+        _browser_slot.release()
 
 
 def _parse_and_validate_candidate(html: str, mapping: dict[str, Any], source_url: str) -> tuple[str, dict[str, Any] | None]:
