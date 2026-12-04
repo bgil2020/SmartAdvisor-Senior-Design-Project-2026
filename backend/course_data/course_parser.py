@@ -12,6 +12,18 @@ def format_time(value):
     ).lstrip("0")
 
 
+def extract_instructors(course):
+    instructors = []
+
+    for faculty in course.get("faculty") or []:
+        name = unescape(faculty.get("displayName") or "").strip()
+
+        if name and name not in instructors:
+            instructors.append(name)
+
+    return instructors
+
+
 def parse_courses(response):
     records = []
 
@@ -51,6 +63,7 @@ def parse_courses(response):
             "credits": course.get("creditHourLow"),
             "available_seats": course.get("seatsAvailable"),
             "campus": course.get("campusDescription"),
+            "instructors": extract_instructors(course),
             "meetings": meetings
         })
 
@@ -69,4 +82,3 @@ if __name__ == "__main__":
         json.dump(courses, file, indent=4)
 
     print("\nParsed course data saved successfully.")
-

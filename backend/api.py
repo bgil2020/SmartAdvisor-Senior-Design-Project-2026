@@ -9,6 +9,7 @@ from pathlib import Path
 from dotenv import load_dotenv
 from .course_data.scheduling_adapter import get_live_scheduling_catalog
 from .course_data.semester_collector import retrieve_semesters
+from .course_data.subject_collector import retrieve_subjects
 
 # Load local environment variables from .env if present
 load_dotenv()
@@ -275,6 +276,26 @@ def get_semesters():
         raise HTTPException(
             status_code=503,
             detail="Semester information is currently unavailable.",
+        ) from error
+@app.get("/subjects")
+def get_subjects(
+    term: str,
+    search: str = Query(..., min_length=2, max_length=50)
+):
+    try:
+        subjects = retrieve_subjects(term, search)
+
+        return {
+            "term": term,
+            "search": search,
+            "count": len(subjects),
+            "subjects": subjects
+        }
+
+    except Exception as error:
+        raise HTTPException(
+            status_code=503,
+            detail="Current subject information is unavailable."
         ) from error
 @app.get("/courses")
 def get_courses(

@@ -60,6 +60,34 @@ export interface AlternativesResponse {
   count: number;
   alternatives: RawSectionRecord[];
 }
+export interface SubjectRecord {
+  code: string;
+  description: string;
+}
+
+export interface SubjectsResponse {
+  term: string;
+  search: string;
+  count: number;
+  subjects: SubjectRecord[];
+}
+
+export async function getSubjects(
+  term: string,
+  search: string
+): Promise<SubjectsResponse> {
+  const params = new URLSearchParams({
+    term,
+    search
+  });
+
+  const res = await fetch(
+    `${API_BASE_URL}/subjects?${params.toString()}`
+  );
+
+  return handleResponse<SubjectsResponse>(res);
+}
+
 export interface SemesterRecord {
   code: string;
   description: string;
@@ -82,7 +110,6 @@ export async function getRuntimeConfig(): Promise<RuntimeConfigResponse> {
   const res = await fetch(`${API_BASE_URL}/runtime-config`);
   return handleResponse<RuntimeConfigResponse>(res);
 }
-
 export interface CompatibilityRequest {
   student_id: string;
   proposed_courses: string[];

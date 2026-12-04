@@ -76,7 +76,7 @@ def convert_section(section):
         "BEG TIME": start_time,
         "END TIME": end_time,
         "ENRL REMN": int(seats) if seats is not None else 0,
-        "INSTRUCTOR": "",
+       "INSTRUCTOR": "; ".join(section.get("instructors") or []),
         "METHOD": section.get("delivery") or "",
         "MEETINGS": meetings,
         "TIMING LIMITATION": limitation,

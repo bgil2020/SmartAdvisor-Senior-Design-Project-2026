@@ -1,8 +1,10 @@
-import { useMemo } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { getSubjects } from '../services/api';
 import type {
   RawCourseRecord,
   RawSectionRecord,
-  SemesterRecord
+  SemesterRecord,
+  SubjectRecord
 } from '../services/api';
 import { MOCK_SECTIONS } from '../types/schedule';
 import {
@@ -20,10 +22,11 @@ import {
 } from '../utils/scheduleUtils';
 
 interface Props {
-    semesters: SemesterRecord[];
+  semesters: SemesterRecord[];
   selectedTerm: string;
   semestersError: string | null;
-  onSelectSemester: (term: string) => void;courses: RawCourseRecord[];
+  onSelectSemester: (term: string) => void;
+  courses: RawCourseRecord[];
   loadingCourses: boolean;
   coursesError: string | null;
   selectedCourseCode: string;
@@ -80,6 +83,49 @@ export function CoursePlanningWorkspace({
   onCloseAlternatives,
   onSwapAlternativeGroup,
 }: Props) {
+  const [subjectSearch, setSubjectSearch] = useState('');
+  const [subjects, setSubjects] = useState<SubjectRecord[]>([]);
+  const [subjectCode, setSubjectCode] = useState('');
+  const [courseNumber, setCourseNumber] = useState('');
+  const [subjectError, setSubjectError] = useState<string | null>(null);
+  const [loadingSubjects, setLoadingSubjects] = useState(false);
+  const subjectRequestId = useRef(0);
+
+  useEffect(() => {
+    setSubjectSearch('');
+    setSubjects([]);
+    setSubjectCode('');
+    setCourseNumber('');
+    setSubjectError(null);
+    setLoadingSubjects(false);
+    return () => { subjectRequestId.current += 1; };
+  }, [selectedTerm]);
+
+  async function searchSubjects() {
+    const search = subjectSearch.trim();
+    if (!selectedTerm || search.length < 2 || loadingSubjects) return;
+    const requestId = ++subjectRequestId.current;
+    setLoadingSubjects(true);
+    setSubjectError(null);
+    setSubjects([]);
+    setSubjectCode('');
+    try {
+      const result = await getSubjects(selectedTerm, search);
+      if (requestId !== subjectRequestId.current) return;
+      setSubjects(result.subjects);
+      if (result.subjects.length === 1) setSubjectCode(result.subjects[0].code);
+      if (result.subjects.length === 0) setSubjectError('No matching subjects found. Try another search.');
+    } catch (error) {
+      if (requestId === subjectRequestId.current) {
+        setSubjectError(error instanceof Error ? error.message : 'Subject search failed.');
+      }
+    } finally {
+      if (requestId === subjectRequestId.current) setLoadingSubjects(false);
+    }
+  }
+
+  const validCourseNumber = /^[0-9]{4}[A-Z]?$/.test(courseNumber.trim().toUpperCase());
+
   const availableGroups = useMemo(() => groupRawSectionsByCrn(availableSections), [availableSections]);
   const selectedGroups = useMemo(() => groupRawSectionsByCrn(selectedSections), [selectedSections]);
   const mappedSections = useMemo(
@@ -98,10 +144,10 @@ export function CoursePlanningWorkspace({
       <section className="planning-card" aria-labelledby="course-selection-heading">
         <div className="planning-heading-row">
           <div>
-            <h2 id="course-selection-heading">{headingPrefix}Real Course Catalog &amp; Section Search</h2>
+            <h2 id="course-selection-heading">{headingPrefix}Course &amp; Section Search</h2>
             <p>Choose an actual catalog section before adding it to the shared planning schedule.</p>
           </div>
-          <span className="planning-count">{courses.length || 0} courses</span>
+          <span className="planning-count">{courses.length || 0} suggested courses</span>
         </div>
 {semestersError && (
   <div className="planning-alert planning-alert-error">
@@ -131,18 +177,63 @@ export function CoursePlanningWorkspace({
   Section information is retrieved from FAU Banner
   for the selected semester.
 </p>
+        <h3>Search for any course</h3>
+        <label className="planning-label">
+          Search subject by name or code
+          <input
+            className="planning-control"
+            value={subjectSearch}
+            onChange={(event) => setSubjectSearch(event.target.value)}
+            placeholder="e.g. Computer or COP"
+            maxLength={50}
+            disabled={!selectedTerm || loadingSubjects}
+          />
+        </label>
+        <div className="planning-quick-select">
+          <button type="button" onClick={searchSubjects}
+            disabled={!selectedTerm || loadingSubjects || subjectSearch.trim().length < 2}>
+            {loadingSubjects ? 'Searching...' : 'Search subjects'}
+          </button>
+        </div>
+        {subjectError && <div className="planning-alert planning-alert-error" role="alert">{subjectError}</div>}
+        {subjects.length === 10 && <p>Showing up to 10 matches. Refine your search for other subjects.</p>}
+        <label className="planning-label">
+          Select subject
+          <select className="planning-control" value={subjectCode}
+            onChange={(event) => setSubjectCode(event.target.value)}
+            disabled={!selectedTerm || subjects.length === 0 || loadingSubjects}>
+            <option value="">-- Select a Subject --</option>
+            {subjects.map((subject) => (
+              <option key={subject.code} value={subject.code}>{subject.description}</option>
+            ))}
+          </select>
+        </label>
+        <label className="planning-label">
+          Course number (include any letter suffix)
+          <input className="planning-control" value={courseNumber}
+            onChange={(event) => setCourseNumber(event.target.value.toUpperCase())}
+            placeholder="e.g. 3530C" maxLength={5} disabled={!selectedTerm} />
+        </label>
+        <div className="planning-quick-select">
+          <button type="button"
+            disabled={!selectedTerm || !subjectCode || !validCourseNumber || loadingSubjects || loadingSections}
+            onClick={() => onSelectCourse(`${subjectCode} ${courseNumber.trim().toUpperCase()}`)}>
+            Find sections
+          </button>
+        </div>
+        <p>Suggested courses below are from a static reference list. Sections are retrieved for the selected semester.</p>
         {coursesError && <div className="planning-alert planning-alert-error">{coursesError}</div>}
-        <label className="planning-label" htmlFor="course-select-dropdown">Course</label>
+        <label className="planning-label" htmlFor="course-select-dropdown">Suggested course</label>
         <select
           id="course-select-dropdown"
-          value={selectedCourseCode}
+          value={courses.some((course) => course.COURSE === selectedCourseCode) ? selectedCourseCode : ''}
           onChange={(event) => onSelectCourse(event.target.value)}
           disabled={!selectedTerm || loadingCourses || courses.length === 0}
           className="planning-control"
         >
           <option value="">-- Choose a Course to View Sections --</option>
           {courses.map((course) => (
-            <option key={course.COURSE} value={course.COURSE}>{course.COURSE} — {course.TITLE}</option>
+            <option key={course.COURSE} value={course.COURSE}>{course.COURSE} - {course.TITLE}</option>
           ))}
         </select>
 
@@ -158,7 +249,7 @@ export function CoursePlanningWorkspace({
       color: '#92400e'
     }}
   >
-    <strong>⚠ Previously Completed Course</strong>
+    <strong>  Previously Completed Course</strong>
     <p style={{ margin: '6px 0' }}>
       {courseWarning}
     </p>
@@ -189,7 +280,7 @@ export function CoursePlanningWorkspace({
         {selectedCourseCode && (
           <div className="section-results">
             <h3>Available Sections for {selectedCourseCode}</h3>
-            {loadingSections && <p role="status">Loading sections from backend…</p>}
+            {loadingSections && <p role="status">Loading sections from backend...</p>}
             {sectionsError && <div className="planning-alert planning-alert-error">{sectionsError}</div>}
             {!loadingSections && !sectionsError && availableGroups.length === 0 && <p>No active sections found for this course.</p>}
             {availableGroups.length > 0 && (
@@ -201,9 +292,9 @@ export function CoursePlanningWorkspace({
                   return (
                     <article className="section-option" key={crn}>
                       <div>
-                        <strong>{section.COURSE} · Sec {section.SECT}</strong>
-                        <span>CRN {crn} · {formatGroupedMeetingDisplay(records)}</span>
-                        <span>{section.METHOD || 'In-Person'} · {section.CAMPUS || 'Campus TBA'} · {section.INSTRUCTOR || 'Instructor TBA'}</span>
+                        <strong>{section.COURSE} . Sec {section.SECT}</strong>
+                        <span>CRN {crn} . {formatGroupedMeetingDisplay(records)}</span>
+                        <span>{section.METHOD || 'In-Person'} . {section.CAMPUS || 'Campus TBA'} . {section.INSTRUCTOR || 'Instructor TBA'}</span>
                       </div>
                       <button type="button" onClick={() => onAddSectionGroup(records)} disabled={selected}>
                         {selected ? 'Selected' : '+ Add'}
@@ -237,7 +328,7 @@ export function CoursePlanningWorkspace({
               return (
                 <article className={`selected-section-card ${conflict ? 'conflict' : ''}`} key={crn}>
                   <div>
-                    <strong>{section.COURSE} · Sec {section.SECT}</strong>
+                    <strong>{section.COURSE} . Sec {section.SECT}</strong>
                     <span>CRN {crn}</span>
                     <span>{formatGroupedMeetingDisplay(group)}</span>
                   </div>
@@ -275,7 +366,7 @@ export function CoursePlanningWorkspace({
                       }}
                     >
                       <strong>{section.courseCode}</strong>
-                      <span>{formatTime12Hour(meeting.startTime)}–{formatTime12Hour(meeting.endTime)}</span>
+                      <span>{formatTime12Hour(meeting.startTime)}-{formatTime12Hour(meeting.endTime)}</span>
                       {conflict && <span>Conflict</span>}
                     </div>
                   );
@@ -287,10 +378,10 @@ export function CoursePlanningWorkspace({
 
         {!showDemoSchedule && outsideGrid.length > 0 && (
           <div className="outside-schedule" aria-label="Sections outside the daytime calendar">
-            <h3>Outside the Mon–Fri 8 AM–8 PM calendar</h3>
+            <h3>Outside the Mon-Fri 8 AM-8 PM calendar</h3>
             {outsideGrid.map((section) => (
               <article key={section.id}>
-                <div><strong>{section.courseCode} · Sec {section.sect || 'TBA'}</strong><span>{section.scheduleNote}</span></div>
+                <div><strong>{section.courseCode} . Sec {section.sect || 'TBA'}</strong><span>{section.scheduleNote}</span></div>
                 <span className={`schedule-kind ${section.meetingCategory}`}>{section.meetingCategory === 'asynchronous' ? 'Asynchronous' : section.meetingCategory === 'unknown_tba' ? 'Time TBA' : 'Evening / weekend'}</span>
               </article>
             ))}
@@ -299,13 +390,13 @@ export function CoursePlanningWorkspace({
 
         {alternativesTarget && onCloseAlternatives && onSwapAlternativeGroup && (
           <div className="alternatives-panel">
-            <div className="planning-heading-row"><h3>Alternatives for {alternativesTarget.COURSE} · CRN {String(alternativesTarget.CRN)}</h3><button type="button" onClick={onCloseAlternatives}>Close</button></div>
-            {loadingAlternatives && <p role="status">Searching backend alternatives…</p>}
+            <div className="planning-heading-row"><h3>Alternatives for {alternativesTarget.COURSE} . CRN {String(alternativesTarget.CRN)}</h3><button type="button" onClick={onCloseAlternatives}>Close</button></div>
+            {loadingAlternatives && <p role="status">Searching backend alternatives...</p>}
             {alternativesError && <div className="planning-alert planning-alert-error">{alternativesError}</div>}
             {!loadingAlternatives && !alternativesError && alternativeGroups.length === 0 && <p>No non-conflicting open replacements were found.</p>}
             {alternativeGroups.map((group) => (
               <article className="section-option" key={String(group[0].CRN)}>
-                <div><strong>Sec {group[0].SECT} · CRN {String(group[0].CRN)}</strong><span>{formatGroupedMeetingDisplay(group)}</span></div>
+                <div><strong>Sec {group[0].SECT} . CRN {String(group[0].CRN)}</strong><span>{formatGroupedMeetingDisplay(group)}</span></div>
                 <button type="button" onClick={() => onSwapAlternativeGroup(group)}>Use section</button>
               </article>
             ))}
