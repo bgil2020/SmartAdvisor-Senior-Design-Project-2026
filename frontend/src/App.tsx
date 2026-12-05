@@ -1652,7 +1652,7 @@ onClick={async () => {
           ref={chatWorkspaceRef}
           className="chat-workspace"
           data-testid="chat-workspace"
-          style={{ gridTemplateColumns: `${chatSplitRatio}% 10px minmax(320px, 1fr)` }}
+          style={{ gridTemplateColumns: `minmax(0, ${chatSplitRatio}fr) 10px minmax(320px, ${100 - chatSplitRatio}fr)` }}
         >
           <div className="chat-schedule-panel" aria-label="Course planning workspace">
             <CoursePlanningWorkspace

@@ -1,7 +1,13 @@
 services:
   - type: web
     name: smartadvisor-api
-    runtime: python
+    runtime: docker
     plan: free
-    buildCommand: pip install -r requirements.txt
-    startCommand: uvicorn backend.api:app --host 0.0.0.0 --port $PORT
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    healthCheckPath: /health
+    envVars:
+      - key: SMARTADVISOR_SERVE_FRONTEND
+        value: "false"
+      - key: ACQUISITION_BROWSER_MODE
+        value: headed

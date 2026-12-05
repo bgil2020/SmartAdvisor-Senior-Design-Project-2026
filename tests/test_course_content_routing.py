@@ -319,7 +319,10 @@ def test_stream_prefers_mapped_catalog_for_topics_and_reports_real_stages(monkey
     assert response.headers["content-type"].startswith("application/x-ndjson")
     events = [json.loads(line) for line in response.text.splitlines()]
     stages = [event for event in events if event["type"] == "progress"]
-    assert [event["stage"] for event in stages] == ["routing", "source_cache", "catalog_fetch", "source_result", "complete"]
+    assert [event["stage"] for event in stages] == [
+        "routing", "intent_parser", "source_cache", "catalog_fetch", "source_result", "complete",
+    ]
+    assert stages[1]["outcome"] == "deterministic"
     assert len({event["request_id"] for event in stages}) == 1
     assert [event["elapsed_ms"] for event in stages] == sorted(event["elapsed_ms"] for event in stages)
     assert events[-1]["response"]["acquisition"]["source_category"] == "course_description"

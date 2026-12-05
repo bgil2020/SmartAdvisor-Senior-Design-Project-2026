@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Protocol
 
 from .corpus import load_corpus
+from .grade_relationships import asks_about_grade_components, extract_grade_relationships, requested_letter_grade
 from .models import EvidenceChunk, RetrievedEvidence
 
 TOKEN_RE = re.compile(r"[a-z0-9]+")
@@ -39,6 +40,8 @@ class LexicalRetriever:
 
     def search(self, query: str, *, course_codes: list[str] | None = None, term_id: str | None = None, section: str | None = None, limit: int = 4) -> list[RetrievedEvidence]:
         query_terms = Counter(tokens(query))
+        letter_grade = requested_letter_grade(query)
+        grade_components = asks_about_grade_components(query)
         requested = {re.sub(r"[^A-Z0-9]", "", code.upper()) for code in course_codes or []}
         # Course identity is an applicability filter, not evidence that an
         # unrelated fact is present in the course source.
@@ -56,7 +59,21 @@ class LexicalRetriever:
                 continue
             matched = sorted(set(query_terms) & set(counts))
             score = sum(self._idf.get(term, 0) * min(query_terms[term], counts[term]) for term in matched)
-            if not matched:
+            if letter_grade:
+                if chunk.record_category != "syllabus" or not any(
+                    relationship["grade"] == letter_grade for relationship in extract_grade_relationships(chunk.text)
+                ):
+                    continue
+                score += 1
+            elif grade_components:
+                heading = chunk.locator.casefold().removeprefix("heading:").strip()
+                if chunk.record_category != "syllabus" or not re.search(
+                    r"\b(?:evaluation methods?|assessment(?: methods?| weights?)?|"
+                    r"grading (?:breakdown|components|weights|criteria|policy))\b", heading,
+                ):
+                    continue
+                score += 1
+            elif not matched:
                 continue
             if score > 0:
                 ranked.append(RetrievedEvidence(**chunk.model_dump(), score=round(score, 6), matched_terms=matched))

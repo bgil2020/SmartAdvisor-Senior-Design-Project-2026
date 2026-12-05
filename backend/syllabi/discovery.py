@@ -167,6 +167,8 @@ class PlaywrightDiscoverySession:
         self._page.on("response", self._on_response)
 
     def _on_response(self, response) -> None:
+        # Check these flags between browser actions. Calling sync Playwright
+        # from this callback would reenter the driver during an in-flight action.
         self._responses += 1
         role = classify_discovery_response(response.url, response.request.resource_type)
         if role != "relevant_source":
@@ -180,11 +182,6 @@ class PlaywrightDiscoverySession:
             self._rate_limited = True
         if self._relevant_responses >= self._limits.total_response_budget:
             self._response_budget_exhausted = True
-        if self._page_access_denials or self._rate_limited or self._response_budget_exhausted:
-            try:
-                self._page.evaluate("window.stop()")
-            except Exception:
-                pass
 
     def _remaining_ms(self) -> int:
         remaining = int((self._deadline - time.monotonic()) * 1000)
@@ -192,10 +189,13 @@ class PlaywrightDiscoverySession:
             raise TimeoutError
         return remaining
 
-    def _prepare_filters(self, query):
+    def _prepare_filters(self, query: str) -> bool:
+        from playwright.sync_api import TimeoutError as BrowserTimeout
+
         page = self._page
+        term_selector = 'app-term-selector-advanced mat-select[role="combobox"]'
         progress("library_search", "opening_term_dropdown")
-        page.locator('app-term-selector-advanced mat-select[role="combobox"]').click(timeout=self._remaining_ms())
+        page.locator(term_selector).click(timeout=self._remaining_ms())
         for group in ("Current", "Future", "Historic"):
             progress("library_search", f"term_group_{group.lower()}")
             fieldset = page.locator("fieldset:visible").filter(
@@ -213,11 +213,34 @@ class PlaywrightDiscoverySession:
                 )
                 self._check_library_access()
         page.keyboard.press("Escape")
+        progress("library_search", "waiting_for_term_dropdown_to_close")
+        page.locator(f'{term_selector}[aria-expanded="true"]:visible').wait_for(
+            state="hidden", timeout=self._remaining_ms(),
+        )
+
         progress("library_search", "subject_filter")
-        subject_control = page.locator('app-subject-selector mat-select[role="combobox"]')
-        if not subject_control.is_visible():
+        subject_control = page.locator('app-subject-selector mat-select[role="combobox"]:visible')
+        filters_button = page.locator("button.inline-filter-button:visible")
+        progress("library_search", "waiting_for_filter_controls")
+        try:
+            subject_control.or_(filters_button).first.wait_for(
+                state="visible", timeout=self._remaining_ms(),
+            )
+        except BrowserTimeout:
+            if page.locator("button.inline-filter-button").count():
+                progress("library_search", "filters_button_hidden")
+            else:
+                progress("library_search", "filters_button_missing")
+            raise
+
+        if not subject_control.count():
             progress("library_search", "opening_filters_panel")
-            page.get_by_role("button", name=re.compile("filters", re.I)).click(timeout=self._remaining_ms())
+            if filters_button.count() > 1:
+                progress("library_search", "multiple_visible_filters_buttons")
+            filters_button.press("Enter", timeout=self._remaining_ms())
+            progress("library_search", "waiting_for_subject_control")
+            subject_control.wait_for(state="visible", timeout=self._remaining_ms())
+            self._check_library_access()
         progress("library_search", "opening_subject_dropdown")
         subject_control.click(timeout=self._remaining_ms())
         subject, number = query.split()
@@ -235,10 +258,11 @@ class PlaywrightDiscoverySession:
             option = page.get_by_role("option", name=number, exact=True)
             if option.count():
                 option.click(timeout=self._remaining_ms())
-            else:
-                page.keyboard.press("Escape")
+                return True
+            page.keyboard.press("Escape")
+        return False
 
-    def search(self, query: str, *, matches) -> dict[str, Any]:
+    def search(self, query: str, *, term_name: str, section: str, matches) -> dict[str, Any]:
         from playwright.sync_api import TimeoutError as BrowserTimeout
 
         started = time.monotonic()
@@ -247,30 +271,91 @@ class PlaywrightDiscoverySession:
         try:
             self._page.goto(LIBRARY_URL, wait_until="domcontentloaded", timeout=self._remaining_ms())
             self._check_library_access()
-            self._prepare_filters(query)
-            label = re.compile(r"looking for something|search", re.I)
-            search = self._page.get_by_label(label).or_(self._page.get_by_placeholder(re.compile(r"looking for something", re.I))).or_(
-                self._page.get_by_role("textbox", name=label),
-            ).or_(self._page.locator('input[type="search"]')).first
-            progress("library_search", "search_input")
-            search.fill(query, timeout=self._remaining_ms())
-            search.press("Enter", timeout=self._remaining_ms())
-            progress("library_search", "waiting_for_exact_result")
+            course_filtered = self._prepare_filters(query)
+            self._check_library_access()
+            query_entered = False
+            if not course_filtered:
+                search = self._page.locator(
+                    'input.syllabus-search-input:visible, input[aria-label="Search" i]:visible',
+                )
+                progress("library_search", "filling_search_input")
+                try:
+                    search.fill(query, timeout=min(3_000, self._remaining_ms()))
+                except BrowserTimeout as exc:
+                    detail = str(exc)
+                    if "element is not enabled" in detail:
+                        outcome = "search_input_disabled"
+                    elif "element is not editable" in detail:
+                        outcome = "search_input_read_only"
+                    elif not search.count():
+                        outcome = "search_input_not_visible"
+                    else:
+                        outcome = "search_input_fill_timed_out"
+                    progress("library_search", outcome)
+                    if outcome == "search_input_fill_timed_out" and search.count() == 1:
+                        self._check_library_access()
+                        progress("library_search", "typing_search_query")
+                        try:
+                            search.press("ControlOrMeta+A", timeout=min(1_000, self._remaining_ms()))
+                            search.press_sequentially(query, timeout=min(2_000, self._remaining_ms()))
+                            query_entered = search.input_value(timeout=min(1_000, self._remaining_ms())) == query
+                        except BrowserTimeout:
+                            progress("library_search", "search_typing_timed_out")
+                else:
+                    query_entered = True
+                if query_entered:
+                    self._check_library_access()
+                    progress("library_search", "submitting_search")
+                    search.press("Enter", timeout=self._remaining_ms())
+            results_heading = self._page.get_by_role("heading", name="Syllabus Library", exact=True)
+            if results_heading.count() == 1:
+                progress("library_search", "scrolling_to_library_results")
+                try:
+                    results_heading.scroll_into_view_if_needed(timeout=min(1_000, self._remaining_ms()))
+                except BrowserTimeout:
+                    pass
+            progress("library_search", "waiting_for_exact_result" if query_entered else "checking_filtered_results")
             stable_since = time.monotonic()
             previous = None
             scanned = {}
             expected_start = 1
             total_expected = None
+            exact_caption = self._page.get_by_text(re.compile(
+                rf"^{re.escape(term_name)}\b[^•]*•\s*{re.escape(query)}\s+{re.escape(section)}\s*$",
+                re.I,
+            ))
+            exact_card = self._page.locator("app-library-doc-card").filter(has=exact_caption)
+            card_surface = exact_card.locator(".library-doc")
+            hover_attempted = False
+            reported_links = False
             while True:
                 self._remaining_ms()
                 self._check_library_access()
+                if not hover_attempted and card_surface.count() == 1:
+                    hover_attempted = True
+                    progress("library_search", "hovering_exact_result_card")
+                    try:
+                        card_surface.evaluate(
+                            "(card) => card.scrollIntoView({block: 'center'})",
+                            timeout=min(1_000, self._remaining_ms()),
+                        )
+                        card_surface.hover(timeout=min(1_000, self._remaining_ms()))
+                    except BrowserTimeout:
+                        progress("library_search", "exact_result_hover_timed_out")
                 html = self._page.content()
                 if len(html.encode("utf-8")) > self._limits.max_rendered_html_bytes:
                     status = "discovery_response_too_large"
                     break
                 if matches(html):
+                    progress("library_search", "exact_result_link_found")
                     status = "rendered"
                     break
+                if not reported_links and any(_course_documents(html, query)):
+                    progress("library_search", "course_result_links_found")
+                    reported_links = True
+                if not (course_filtered or query_entered):
+                    self._page.wait_for_timeout(min(200, self._remaining_ms()))
+                    continue
                 # A fallback needs a complete, settled list for this course.
                 pager = self._page.get_by_text(re.compile(r"^\d+\s*[-\u2013]\s*\d+\s+of\s+\d+$"))
                 if pager.count() == 1:
@@ -296,6 +381,7 @@ class PlaywrightDiscoverySession:
                         progress("library_search", "next_results_page")
                         self._page.get_by_role("button", name=re.compile("next page", re.I)).click(timeout=self._remaining_ms())
                         expected_start, total_expected = end + 1, total
+                        hover_attempted = reported_links = False
                 status = "discovery_results_unconfirmed"
                 self._page.wait_for_timeout(min(200, self._remaining_ms()))
         except (BrowserTimeout, TimeoutError):
@@ -365,7 +451,10 @@ def discover_exact_syllabus(
     try:
         progress("library_search", "opening_library")
         session = session_factory(visible=True, limits=limits)
-        result = session.search(display_course_code(course_code), matches=candidates)
+        result = session.search(
+            display_course_code(course_code), term_name=term_name,
+            section=str(section).strip().upper(), matches=candidates,
+        )
     except Exception as exc:
         progress("library_search_error", type(exc).__name__)
         return {"status": "discovery_error", "mapping": None, "logical_navigations": 1, "error_type": type(exc).__name__}

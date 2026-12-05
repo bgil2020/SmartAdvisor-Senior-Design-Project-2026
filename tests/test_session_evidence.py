@@ -94,7 +94,7 @@ def test_unmapped_syllabus_discovery_reaches_real_parser_and_citation(monkeypatc
     class Library:
         def __init__(self, **kwargs): pass
 
-        def search(self, query, *, matches):
+        def search(self, query, *, term_name, section, matches):
             assert query == "COP 4331"
             html = f'<a href="{slug}">View syllabus</a>'
             assert bool(matches(html)) == (requested_term == "202608")

@@ -35,24 +35,65 @@ function responseStatusLabel(response: ConversationResponse): string {
   return labels[response.status];
 }
 
+function SourceCitations({ citations }: { citations: NonNullable<ConversationResponse['citations']> }) {
+  return (
+    <section className="response-sources" aria-label="Source citations">
+      <div className="response-sources-label">{citations.length === 1 ? 'Source' : 'Sources'}</div>
+      <ol className={`response-citations${citations.length === 1 ? ' response-citations-single' : ''}`}>
+        {citations.map((citation, index) => {
+          const url = safeSourceUrl(citation.url);
+          const course = typeof citation.course_code === 'string'
+            ? citation.course_code.replace(/^([A-Z]{3})\s*(\d{4}[A-Z]?)$/i, '$1 $2').trim() : '';
+          const section = typeof citation.section === 'string' ? citation.section.trim() : '';
+          const term = typeof citation.term_id === 'string' || typeof citation.term_id === 'number'
+            ? formatTerm(citation.term_id)
+            : typeof citation.term_name === 'string' ? citation.term_name.trim() : '';
+          const fullTitle = String(citation.title ?? 'Official source');
+          const titlePrefix = course && section ? `${course} ${section} - ` : '';
+          const title = titlePrefix && fullTitle.startsWith(titlePrefix)
+            ? fullTitle.slice(titlePrefix.length) : fullTitle;
+          const locator = String(citation.locator ?? '').replace(/^heading:\s*/i, '').trim();
+          const scope = [course, section && `Section ${section}`, term].filter(Boolean).join(' · ');
+          return (
+            <li key={`${String(citation.source_id ?? citation.record_id)}-${index}`}>
+              {url ? <a className="response-citation-title" href={url} target="_blank" rel="noopener noreferrer">{title}</a>
+                : <span className="response-citation-title">{title}</span>}
+              {locator && <div className="response-citation-locator">{locator}</div>}
+              {scope && <div className="response-citation-scope">{scope}</div>}
+            </li>
+          );
+        })}
+      </ol>
+    </section>
+  );
+}
+
+function citedAnswerText(text: string, citations: ConversationResponse['citations']): string {
+  if (!citations?.length) return text;
+  const citationNumbers = new Map(citations.map((citation, index) => [citation.source_id, index + 1]));
+  return text.replace(/[ \t]*\[(rag:[^\]\s]+)\]/g, (marker, sourceId: string) => {
+    const number = citationNumbers.get(sourceId);
+    if (!number) return marker;
+    return citations.length === 1 ? '' : ` [${number}]`;
+  }).trim();
+}
+
 function AssistantResponse({ entry, isLatest }: { entry: TranscriptEntry; isLatest: boolean }) {
   const response = entry.response;
   if (!response) return <p>{entry.text}</p>;
+  const grounded = response.status === 'grounded_answer';
   const selection = entry.selectionSnapshot ?? [];
   const usedSelectedSchedule = response.target_handler === 'scheduling_engine' && selection.length > 0;
   return (
     <div id={isLatest ? 'conversational-response-card' : undefined} className="assistant-response-card">
-      <div className="assistant-response-meta"><span className={`response-status response-${response.status}`}>{responseStatusLabel(response)}</span><span>{responseDetailLabel(response)}</span></div>
-      <p>{response.response_text}</p>
-      {response.generation_source === 'provider' && <div className="response-generation">Generated from the cited course information.</div>}
+      <div className="assistant-response-meta">
+        <span className={`response-status response-${response.status}`}>{responseStatusLabel(response)}</span>
+        {!grounded && <span>{responseDetailLabel(response)}</span>}
+      </div>
+      <p className={grounded ? 'response-answer' : undefined}>{citedAnswerText(response.response_text, response.citations)}</p>
       {usedSelectedSchedule && <div className="response-context"><strong>Selected schedule sent:</strong> {describeSelectedSections(selection)}</div>}
-      {!usedSelectedSchedule && response.extracted_courses.length > 0 && <div className="response-context"><strong>Courses identified in the question:</strong> {response.extracted_courses.join(', ')}</div>}
-      {response.citations && response.citations.length > 0 && (
-        <ol aria-label="Source citations" className="response-citations">{response.citations.map((citation, index) => {
-          const url = safeSourceUrl(citation.url);
-          return <li key={`${String(citation.record_id)}-${index}`}>{url ? <a href={url} target="_blank" rel="noopener noreferrer">{String(citation.title ?? 'Official source')}</a> : String(citation.title ?? 'Official source')}{' — '}{String(citation.locator ?? 'source text')}</li>;
-        })}</ol>
-      )}
+      {!grounded && !usedSelectedSchedule && response.extracted_courses.length > 0 && <div className="response-context"><strong>Courses identified in the question:</strong> {response.extracted_courses.join(', ')}</div>}
+      {response.citations && response.citations.length > 0 && <SourceCitations citations={response.citations} />}
       {response.actionable_guidance && <div className="response-guidance"><strong>Guidance:</strong> {response.actionable_guidance}</div>}
       {response.generation_fallback_used && <div className="response-fallback">A generated summary was unavailable, so the relevant validated source excerpts are shown directly.</div>}
       {response.missing_context.length > 0 && <div className="response-missing"><strong>Missing information:</strong> {response.missing_context.map(missingContextLabel).join(', ')}</div>}
@@ -64,7 +105,12 @@ function AssistantResponse({ entry, isLatest }: { entry: TranscriptEntry; isLate
           {Array.isArray(response.engine_result.recommendations) && response.engine_result.recommendations.length > 0 && <ul>{response.engine_result.recommendations.map((item, index) => <li key={index}>{String(item)}</li>)}</ul>}
         </div>
       )}
-      <small className="response-disclaimer">{response.disclaimer}</small>
+      {grounded ? (
+        <details className="response-source-note">
+          <summary>About this answer</summary>
+          <small className="response-disclaimer">{response.disclaimer}</small>
+        </details>
+      ) : <small className="response-disclaimer">{response.disclaimer}</small>}
     </div>
   );
 }

@@ -58,6 +58,47 @@ def test_wrong_term_and_section_are_strictly_excluded():
     assert retriever.search("laboratory reports", course_codes=["EEL3111"], term_id="202701", section="001") == []
 
 
+def test_implicit_letter_grade_question_retrieves_only_the_scoped_scale(monkeypatch):
+    monkeypatch.setenv("RAG_GENERATION_MODE", "fallback")
+    objectives = chunk(chunk_id="rag:objectives", course="MAP3305",
+                       text="What you need to learn is how to solve differential equations.",
+                       term="202608", section="003")
+    wrong_section = chunk(chunk_id="rag:wrong-scale", course="MAP3305",
+                          text="Letter Grade Percentage A 100 - 93%", term="202608", section="004")
+    scale = chunk(chunk_id="rag:scale", course="MAP3305",
+                  text="Letter Grade Percentage A 100 - 90% B < 90 - 80%",
+                  term="202608", section="003")
+    question = "What do I need for an A in this class?"
+    scope = {"course_codes": ["MAP3305"], "term_id": "202608", "section": "003"}
+
+    result = answer_information_question(
+        question, retriever=LexicalRetriever([objectives, wrong_section, scale]), **scope,
+    )
+    assert "90%" in result.answer
+    assert [item.chunk_id for item in result.retrieved_evidence] == ["rag:scale"]
+
+    missing = answer_information_question(
+        question, retriever=LexicalRetriever([objectives, wrong_section]), **scope,
+    )
+    assert missing.status == "no_relevant_evidence"
+
+
+def test_grade_components_question_retrieves_evaluation_method(monkeypatch):
+    monkeypatch.setenv("RAG_GENERATION_MODE", "fallback")
+    scope = {"course": "CDA4240C", "term": "202608", "section": "001"}
+    scale = chunk(chunk_id="rag:scale", text="Letter Grade Percentage A 100 - 94%", **scope)
+    scale.locator = "heading:Course Grading Scale"
+    breakdown = chunk(chunk_id="rag:evaluation", text="60% -- Labs 40% -- Exam-I", **scope)
+    breakdown.locator = "heading:Course Evaluation Method"
+    for question in ("What counts toward my grade in this class?", "How is my final grade calculated?"):
+        result = answer_information_question(
+            question, course_codes=["CDA4240C"], term_id="202608", section="001",
+            retriever=LexicalRetriever([scale, breakdown]),
+        )
+        assert [item.chunk_id for item in result.retrieved_evidence] == ["rag:evaluation"]
+        assert "60% -- Labs 40% -- Exam-I" in result.answer
+
+
 def test_multi_course_evidence_requires_clarification():
     retriever = LexicalRetriever([chunk(), chunk(chunk_id="rag:cda", course="CDA4102", text="Programming projects cover caching.")])
     result = answer_information_question("Which course includes programming projects?", retriever=retriever)

@@ -16,6 +16,7 @@ from backend.session_evidence import (
     resolve_scope,
     validate_session_records,
 )
+from backend.rag.grade_relationships import requested_letter_grade
 from backend.rag.service import answer_information_records
 from backend.course_descriptions.runtime import acquire_exact_course_description, _mapping as catalog_mapping
 from backend.syllabi.runtime import acquire_exact_syllabus, _mapping as syllabus_mapping
@@ -326,6 +327,7 @@ def _handle_conversation(req: ConversationRequest):
     # Execute parser (hybrid with automatic fallback, or deterministic)
     progress("routing")
     parsed_result = parse_query(message, context=req.model_dump())
+    progress("intent_parser", parsed_result.parser_source)
     policy_resp = build_conversation_response(message, parsed_result=parsed_result)
 
     disposition = policy_resp.get("disposition")
@@ -436,7 +438,7 @@ def _handle_conversation(req: ConversationRequest):
             and bool(scope.get("term_id"))
             and bool(scope.get("section"))
         )
-        syllabus_specific = bool(re.search(
+        syllabus_specific = requested_letter_grade(message) is not None or bool(re.search(
             r"\b(syllabus|grading|grades?|assignments?|exams?|attendance|instructor|textbooks?|due dates?|office hours)\b",
             message, re.I,
         ))
