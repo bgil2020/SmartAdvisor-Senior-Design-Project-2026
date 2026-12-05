@@ -553,7 +553,14 @@ const handleSemesterChange = (term: string) => {
       )
     );
 
-    getAlternatives(target.CRN, otherCrns)
+        const courseCodes = Array.from(
+      new Set(
+        [target.COURSE, ...selectedSections.map((s) => s.COURSE)]
+          .map((code) => code.replace(/\s+/g, '').toUpperCase())
+      )
+    );
+
+    getAlternatives(target.CRN, otherCrns, selectedTerm, courseCodes)
       .then((res) => {
         if (reqId !== alternativesRequestIdRef.current) return;
         setAlternativesList(res.alternatives);

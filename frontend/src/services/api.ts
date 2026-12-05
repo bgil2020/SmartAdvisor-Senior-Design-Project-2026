@@ -255,19 +255,25 @@ export async function getSections(
  */
 export async function getAlternatives(
   crn: string | number,
-  selectedCrns: (string | number)[]
+  selectedCrns: (string | number)[],
+  term: string,
+  courseCodes: string[]
 ): Promise<AlternativesResponse> {
   const params = new URLSearchParams();
+
   params.append('crn', String(crn));
+  params.append('term', term);
+  params.append('course_codes', courseCodes.join(','));
+
   if (selectedCrns.length > 0) {
     params.append('selected_crns', selectedCrns.map(String).join(','));
   }
 
   const url = `${API_BASE_URL}/alternatives?${params.toString()}`;
   const res = await fetch(url);
+
   return handleResponse<AlternativesResponse>(res);
 }
-
 /**
  * Evaluate workload and course combination compatibility via the backend engine.
  */

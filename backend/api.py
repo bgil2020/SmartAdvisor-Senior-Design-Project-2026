@@ -553,6 +553,8 @@ def get_sections(
 def get_alternatives(
     crn: str = Query(..., pattern=r"^[0-9]+$"),
     selected_crns: str | None = Query(default=None),
+    term: str = Query(..., pattern=r"^[0-9]{6}$"),
+    course_codes: str = Query(...),
 ):
     selected = []
 
@@ -563,25 +565,51 @@ def get_alternatives(
             if value.strip()
         ]
 
+    requested_courses = list(dict.fromkeys(
+        "".join(code.split()).upper()
+        for code in course_codes.split(",")
+        if code.strip()
+    ))
+
+    if not requested_courses:
+        raise HTTPException(
+            status_code=400,
+            detail="Course codes are required.",
+        )
+
+    try:
+        live_courses = get_live_scheduling_catalog(
+            term,
+            requested_courses,
+        )
+    except Exception as error:
+        raise HTTPException(
+            status_code=503,
+            detail="Current course information is unavailable.",
+        ) from error
+
     try:
         alternatives = find_alternative_sections(
-            courses,
+            live_courses,
             conflicted_crn=crn,
             selected_crns=selected,
             max_results=3,
         )
     except ValueError as error:
         raise HTTPException(
-            status_code=404,
+            status_code=422,
             detail=str(error),
-        )
+        ) from error
 
     records = []
 
     for section in alternatives:
         record = {}
 
-        for column in courses.columns:
+        for column in live_courses.columns:
+            if column == "MEETINGS":
+                continue
+
             record[column] = clean_value(
                 section[column]
             )
@@ -591,16 +619,22 @@ def get_alternatives(
     if not records:
         return {
             "requested_crn": crn,
+            "term": term,
             "count": 0,
             "alternatives": [],
-            "message": "No non-conflicting alternative sections were found.",
+            "message": (
+                "No verified non-conflicting open alternatives "
+                "were found. Sections with unverified meeting "
+                "times are excluded."
+            ),
         }
 
     return {
         "requested_crn": crn,
+        "term": term,
         "count": len(records),
         "alternatives": records,
-        "message": "Alternative sections found.",
+        "message": "Verified non-conflicting alternatives found.",
     }
 
 

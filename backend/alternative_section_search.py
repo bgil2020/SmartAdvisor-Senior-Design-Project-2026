@@ -3,21 +3,15 @@ from .section_retriever import (
     get_sections_for_course,
 )
 
-from .overlap_detector import (
-    sections_overlap,
-    has_schedule_information,
+from .overlap_detector import get_conflict_details
+
+from .meeting_time_normalizer import (
+    get_schedule_status,
+    SCHEDULE_STATUS_UNKNOWN,
 )
 
 
 def section_is_open(section):
-    """
-    A section is considered available when ENRL REMN
-    is greater than zero.
-
-    This works even when ENRL STAT is blank in the
-    FAU spreadsheet.
-    """
-
     try:
         return int(section["ENRL REMN"]) > 0
     except (TypeError, ValueError, KeyError):
@@ -25,13 +19,6 @@ def section_is_open(section):
 
 
 def section_is_online(section):
-    """
-    Determine whether the section is an online course.
-
-    FAU data may describe online courses using METHOD
-    or CAMPUS information.
-    """
-
     method = str(section.get("METHOD", "")).strip().lower()
     campus = str(section.get("CAMPUS", "")).strip().lower()
 
@@ -43,11 +30,19 @@ def section_is_online(section):
         "web",
     )
 
-    for word in online_words:
-        if word in method or word in campus:
-            return True
+    return any(
+        word in method or word in campus
+        for word in online_words
+    )
 
-    return False
+
+def has_verified_timing(section):
+    limitation = section.get("TIMING LIMITATION") or ""
+
+    if limitation:
+        return False
+
+    return get_schedule_status(section) != SCHEDULE_STATUS_UNKNOWN
 
 
 def find_alternative_sections(
@@ -56,7 +51,7 @@ def find_alternative_sections(
     selected_crns,
     max_results=3,
 ):
-    
+    conflicted_crn = str(conflicted_crn).strip()
 
     conflicted_section = get_section_by_crn(
         courses,
@@ -71,32 +66,37 @@ def find_alternative_sections(
     course_id = conflicted_section["COURSE"]
     term = conflicted_section["TERM"]
 
-    # --------------------------------------------------
-    # Build the student's other selected classes
-    # --------------------------------------------------
-
     other_selected = []
+    selected_ids = set()
 
     for crn in selected_crns:
-
         crn = str(crn).strip()
 
-        # Do not compare the class being replaced
-        # against itself.
-        if crn == str(conflicted_crn).strip():
+        if crn == conflicted_crn or crn in selected_ids:
             continue
 
-        section = get_section_by_crn(
-            courses,
-            crn,
-        )
+        section = get_section_by_crn(courses, crn)
 
-        if section is not None:
-            other_selected.append(section)
+        if section is None:
+            raise ValueError(
+                f"Selected CRN {crn} was not found. "
+                "The complete schedule cannot be evaluated."
+            )
 
-    # --------------------------------------------------
-    # Find all other sections of the same course
-    # --------------------------------------------------
+        if str(section["TERM"]) != str(term):
+            raise ValueError(
+                f"Selected CRN {crn} belongs to a different semester."
+            )
+
+        if not has_verified_timing(section):
+            raise ValueError(
+                f"Meeting times for selected CRN {crn} "
+                "are unverified. The complete schedule "
+                "cannot be evaluated."
+            )
+
+        other_selected.append(section)
+        selected_ids.add(crn)
 
     candidates = get_sections_for_course(
         courses,
@@ -106,63 +106,39 @@ def find_alternative_sections(
 
     alternatives = []
 
-    # --------------------------------------------------
-    # Check each possible alternative
-    # --------------------------------------------------
-
     for _, candidate in candidates.iterrows():
+        candidate_crn = str(candidate["CRN"]).strip()
 
-        candidate_crn = str(
-            candidate["CRN"]
-        ).strip()
+        if candidate_crn == conflicted_crn:
+            continue
 
-        if candidate_crn == str(conflicted_crn).strip():
+        if candidate_crn in selected_ids:
             continue
 
         if not section_is_open(candidate):
             continue
 
-        schedule_available = has_schedule_information(
-            candidate
-        )
-
-        online = section_is_online(candidate)
-
-        if not schedule_available and not online:
+        if not has_verified_timing(candidate):
             continue
 
-        # --------------------------------------------------
-        # Check for conflicts
-        # --------------------------------------------------
+        verified_no_conflict = True
 
-        conflicts = []
+        for selected in other_selected:
+            details = get_conflict_details(
+                candidate,
+                selected,
+            )
 
-        # Online classes with no fixed meeting time do not
-        # need a normal time-overlap check.
-        if schedule_available:
+            if details.get("conflict") != "No":
+                verified_no_conflict = False
+                break
 
-            for selected in other_selected:
+        if verified_no_conflict:
+            alternatives.append(candidate)
 
-                if sections_overlap(
-                    candidate,
-                    selected,
-                ):
-                    conflicts.append(selected)
-
-        # If a conflict was found, do not recommend it.
-        if conflicts:
-            continue
-
-        # Candidate passed all checks.
-        alternatives.append(candidate)
-
-
-
-    
     alternatives.sort(
         key=lambda row: int(row["ENRL REMN"]),
         reverse=True,
     )
 
-    # Return at most max_results alternatives.
     return alternatives[:max_results]
