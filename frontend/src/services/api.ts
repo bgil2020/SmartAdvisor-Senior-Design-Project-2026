@@ -104,6 +104,7 @@ export async function getSemesters(): Promise<SemestersResponse> {
 }
 export interface RuntimeConfigResponse {
   conversation_request_timeout_ms: number;
+  source_prefetch_enabled?: boolean;
 }
 
 export async function getRuntimeConfig(): Promise<RuntimeConfigResponse> {
@@ -350,16 +351,67 @@ export interface ConversationResponse {
 export async function sendConversationMessage(
   payload: ConversationRequest,
   signal?: AbortSignal,
+  onProgress?: (event: ConversationProgress) => void,
 ): Promise<ConversationResponse> {
-  const url = `${API_BASE_URL}/conversation`;
-  const res = await fetch(url, {
+  const options: RequestInit = {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
     },
     body: JSON.stringify(payload),
     signal,
+  };
+  if (!onProgress) return handleResponse<ConversationResponse>(await fetch(`${API_BASE_URL}/conversation`, options));
+  const res = await fetch(`${API_BASE_URL}/conversation/stream`, options);
+  if (res.status === 404 || res.status === 405) {
+    return handleResponse<ConversationResponse>(await fetch(`${API_BASE_URL}/conversation`, options));
+  }
+  if (!res.ok) return handleResponse<ConversationResponse>(res);
+  if (!res.body || !res.headers.get('content-type')?.includes('application/x-ndjson')) {
+    throw new Error('Unexpected conversation response format');
+  }
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let pending = '';
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      pending += decoder.decode(value, { stream: true });
+      let newline = pending.indexOf('\n');
+      while (newline !== -1) {
+        const event = JSON.parse(pending.slice(0, newline));
+        pending = pending.slice(newline + 1);
+        if (event.type === 'progress') onProgress(event);
+        if (event.type === 'result') return event.response;
+        if (event.type === 'error') throw new Error('Conversation processing failed');
+        newline = pending.indexOf('\n');
+      }
+    }
+    throw new Error('Conversation ended before returning an answer');
+  } finally {
+    void reader.cancel().catch(() => {});
+    reader.releaseLock();
+  }
+}
+
+export interface ConversationProgress {
+  request_id: string;
+  stage: string;
+  outcome: string;
+  elapsed_ms: number;
+}
+
+export async function prefetchConversationSource(
+  section: import('../utils/planningSelection').ConversationSectionContext,
+  signal: AbortSignal,
+): Promise<{ status: string; sources?: Record<string, string> }> {
+  const res = await fetch(`${API_BASE_URL}/conversation/prefetch`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ course: section.course, term: String(section.term), section: section.section }),
+    signal,
   });
-  return handleResponse<ConversationResponse>(res);
+  return handleResponse(res);
 }
 

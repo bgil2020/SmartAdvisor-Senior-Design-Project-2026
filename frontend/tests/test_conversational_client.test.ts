@@ -1,11 +1,29 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert';
 import type { ConversationRequest, ConversationResponse } from '../src/services/api';
+import { sendConversationMessage } from '../src/services/api.ts';
 import { mergeSessionEvidence, type SessionEvidenceRecord } from '../src/utils/sessionEvidence.ts';
-import { DEFAULT_CONVERSATION_REQUEST_TIMEOUT_MS, missingContextLabel, normalizeConversationRequestTimeoutMs, pendingMessagesForRequest, quickPromptsForSelection, responseDetailLabel } from '../src/utils/conversationPresentation.ts';
+import { DEFAULT_CONVERSATION_REQUEST_TIMEOUT_MS, conversationProgressLabel, missingContextLabel, normalizeConversationRequestTimeoutMs, quickPromptsForSelection, responseDetailLabel } from '../src/utils/conversationPresentation.ts';
 import { CHAT_RETENTION_DAYS, MAX_SAVED_CONVERSATIONS, MAX_SAVED_MESSAGE_CHARACTERS, MAX_SAVED_MESSAGES, conversationTitle, historyFailureMessage, safeHistoryMetadata } from '../src/utils/conversationHistory.ts';
 
 describe('Conversational Client Payload & State Handling', () => {
+  it('delivers split progress events before the final streamed answer', async (test) => {
+    const chunks = ['{"type":"progress","stage":"library_', 'search"}\n{"type":"result","response":{"status":"grounded_answer"}}\n'];
+    const stream = new ReadableStream({
+      start(controller) {
+        for (const chunk of chunks) controller.enqueue(new TextEncoder().encode(chunk));
+        controller.close();
+      },
+    });
+    const fetchMock = test.mock.method(globalThis, 'fetch', async () =>
+      new Response(stream, { headers: { 'content-type': 'application/x-ndjson' } }),
+    );
+    const stages: string[] = [];
+    const answer = await sendConversationMessage({ message: 'Course question' }, undefined, (event) => stages.push(event.stage));
+    assert.deepEqual(stages, ['library_search']);
+    assert.equal(answer.status, 'grounded_answer');
+    assert.equal(fetchMock.mock.callCount(), 1);
+  });
   it('uses a bounded runtime-configurable conversation deadline', () => {
     assert.strictEqual(DEFAULT_CONVERSATION_REQUEST_TIMEOUT_MS, 75_000);
     assert.strictEqual(normalizeConversationRequestTimeoutMs(90_000), 90_000);
@@ -176,10 +194,10 @@ describe('Conversational Client Payload & State Handling', () => {
     ]);
   });
 
-  it('describes pending work without claiming unconfirmed completion', () => {
-    const messages = pendingMessagesForRequest('What grading information is in the syllabus?', 1);
-    assert.match(messages[1], /Looking for approved information/);
-    assert.doesNotMatch(messages.join(' '), /acquired|fetched|Gemini/);
+  it('shows only recognized progress stages and ignores completion diagnostics', () => {
+    assert.match(conversationProgressLabel('library_search') ?? '', /Searching the public syllabus library/);
+    assert.match(conversationProgressLabel('excerpt_fallback') ?? '', /cited source excerpts/);
+    assert.equal(conversationProgressLabel('complete'), undefined);
   });
 
   it('stores only bounded display metadata for conversation history', () => {

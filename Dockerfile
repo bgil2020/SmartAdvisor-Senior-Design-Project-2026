@@ -21,7 +21,9 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 WORKDIR /app
 COPY requirements.txt ./
 RUN pip install --no-cache-dir -r requirements.txt
-COPY . .
+COPY backend/ ./backend/
+COPY data/ ./data/
+COPY scripts/container-entrypoint.sh scripts/verify_headed_runtime.py ./scripts/
 COPY --from=frontend-build /frontend/dist /app/frontend/dist
 # Windows checkouts can supply CRLF despite the Linux shebang. Normalize the
 # copied entrypoint inside the image so the deployed artifact is portable.

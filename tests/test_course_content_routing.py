@@ -1,5 +1,6 @@
 """Regression coverage for explicit course-content questions through /conversation."""
 
+import json
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -290,6 +291,42 @@ def test_automatic_discovery_routes_selected_course_topics_to_exact_syllabus(mon
     assert data["acquisition"]["additional_source_acquisitions"] == 1
     acquire_syllabus.assert_called_once_with("MAP3305", "202608", "003")
     acquire_catalog.assert_not_called()
+
+
+def test_stream_prefers_mapped_catalog_for_topics_and_reports_real_stages(monkeypatch):
+    from backend.conversation_progress import progress
+
+    monkeypatch.setenv("CONVERSATIONAL_PARSER_MODE", "deterministic")
+    monkeypatch.setenv("CATALOG_ACQUISITION_ENABLED", "true")
+    monkeypatch.setenv("SYLLABUS_ACQUISITION_ENABLED", "true")
+    monkeypatch.setenv("SYLLABUS_AUTO_DISCOVERY_ENABLED", "true")
+    monkeypatch.setenv("SESSION_EVIDENCE_SIGNING_KEY", "test-only-key-long-enough-for-signing")
+    monkeypatch.setenv("SOURCE_PREFETCH_ENABLED", "false")
+
+    def catalog(course):
+        assert course == "CAP4773"
+        progress("catalog_fetch")
+        return {"status": "source_unavailable", "request_count": 1}
+
+    monkeypatch.setattr(conversation_router, "acquire_exact_course_description", catalog)
+    with patch.object(conversation_router, "acquire_exact_syllabus") as syllabus:
+        response = client.post("/conversation/stream", json={
+            "message": "What topics are covered in CAP 4773?",
+            "selected_sections": [{"course": "CAP4773", "term": "202608", "section": "001"}],
+        })
+        syllabus.assert_not_called()
+
+    assert response.headers["content-type"].startswith("application/x-ndjson")
+    events = [json.loads(line) for line in response.text.splitlines()]
+    stages = [event for event in events if event["type"] == "progress"]
+    assert [event["stage"] for event in stages] == [
+        "routing", "intent_parser", "source_cache", "catalog_fetch", "source_result", "complete",
+    ]
+    assert stages[1]["outcome"] == "deterministic"
+    assert len({event["request_id"] for event in stages}) == 1
+    assert [event["elapsed_ms"] for event in stages] == sorted(event["elapsed_ms"] for event in stages)
+    assert events[-1]["response"]["acquisition"]["source_category"] == "course_description"
+    assert all(set(event) == {"type", "request_id", "elapsed_ms", "stage", "outcome"} for event in stages)
 
 
 @pytest.mark.parametrize(

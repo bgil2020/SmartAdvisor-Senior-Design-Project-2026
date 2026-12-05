@@ -1,10 +1,10 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { ApiError, getRuntimeConfig, sendConversationMessage, type ConversationRequest, type ConversationResponse, type RawSectionRecord } from '../services/api';
+import { ApiError, sendConversationMessage, type ConversationRequest, type ConversationResponse, type RawSectionRecord } from '../services/api';
 import { createConversation, deleteConversation, listConversationHistory, loadConversationMessages, saveConversationMessage, type ConversationSummary, type SavedConversationMessage } from '../services/conversationHistory';
 import { commonSelectedTerm, describeSelectedSections, formatTerm, normalizeTermInput, singleSelectedSourceContext, toConversationSections, type ConversationSectionContext } from '../utils/planningSelection';
 import { appendTranscriptEntry, isCurrentConversationEpoch } from '../utils/conversationState';
 import { historyFailureMessage, safeHistoryMetadata } from '../utils/conversationHistory';
-import { DEFAULT_CONVERSATION_REQUEST_TIMEOUT_MS, missingContextLabel, normalizeConversationRequestTimeoutMs, pendingMessagesForRequest, quickPromptsForSelection, responseDetailLabel, type InformationSourcesByCourse } from '../utils/conversationPresentation';
+import { DEFAULT_CONVERSATION_REQUEST_TIMEOUT_MS, conversationProgressLabel, missingContextLabel, normalizeConversationRequestTimeoutMs, quickPromptsForSelection, responseDetailLabel, type InformationSourcesByCourse } from '../utils/conversationPresentation';
 import { mergeSessionEvidence, type SessionEvidenceRecord, type SessionSourceContext } from '../utils/sessionEvidence';
 
 interface SyntheticProfile { student_id: string; name: string; major: string; work_hours: number; recent_difficulty: number; satisfied: 'yes' | 'mostly' | 'no'; recent_courses: string }
@@ -18,6 +18,7 @@ interface Props {
   defaultProfileId?: string; defaultWorkHours?: number; defaultDifficulty?: number;
   defaultSatisfaction?: 'yes' | 'mostly' | 'no'; defaultRecentCourses?: string;
   selectedSections?: RawSectionRecord[]; informationSourcesByCourse?: InformationSourcesByCourse; onOverrideHandoff?: (courseCode?: string) => void; accountId?: string | null;
+  configuredTimeoutMs?: number;
 }
 
 function safeSourceUrl(value: unknown): string | null {
@@ -34,24 +35,65 @@ function responseStatusLabel(response: ConversationResponse): string {
   return labels[response.status];
 }
 
+function SourceCitations({ citations }: { citations: NonNullable<ConversationResponse['citations']> }) {
+  return (
+    <section className="response-sources" aria-label="Source citations">
+      <div className="response-sources-label">{citations.length === 1 ? 'Source' : 'Sources'}</div>
+      <ol className={`response-citations${citations.length === 1 ? ' response-citations-single' : ''}`}>
+        {citations.map((citation, index) => {
+          const url = safeSourceUrl(citation.url);
+          const course = typeof citation.course_code === 'string'
+            ? citation.course_code.replace(/^([A-Z]{3})\s*(\d{4}[A-Z]?)$/i, '$1 $2').trim() : '';
+          const section = typeof citation.section === 'string' ? citation.section.trim() : '';
+          const term = typeof citation.term_id === 'string' || typeof citation.term_id === 'number'
+            ? formatTerm(citation.term_id)
+            : typeof citation.term_name === 'string' ? citation.term_name.trim() : '';
+          const fullTitle = String(citation.title ?? 'Official source');
+          const titlePrefix = course && section ? `${course} ${section} - ` : '';
+          const title = titlePrefix && fullTitle.startsWith(titlePrefix)
+            ? fullTitle.slice(titlePrefix.length) : fullTitle;
+          const locator = String(citation.locator ?? '').replace(/^heading:\s*/i, '').trim();
+          const scope = [course, section && `Section ${section}`, term].filter(Boolean).join(' · ');
+          return (
+            <li key={`${String(citation.source_id ?? citation.record_id)}-${index}`}>
+              {url ? <a className="response-citation-title" href={url} target="_blank" rel="noopener noreferrer">{title}</a>
+                : <span className="response-citation-title">{title}</span>}
+              {locator && <div className="response-citation-locator">{locator}</div>}
+              {scope && <div className="response-citation-scope">{scope}</div>}
+            </li>
+          );
+        })}
+      </ol>
+    </section>
+  );
+}
+
+function citedAnswerText(text: string, citations: ConversationResponse['citations']): string {
+  if (!citations?.length) return text;
+  const citationNumbers = new Map(citations.map((citation, index) => [citation.source_id, index + 1]));
+  return text.replace(/[ \t]*\[(rag:[^\]\s]+)\]/g, (marker, sourceId: string) => {
+    const number = citationNumbers.get(sourceId);
+    if (!number) return marker;
+    return citations.length === 1 ? '' : ` [${number}]`;
+  }).trim();
+}
+
 function AssistantResponse({ entry, isLatest }: { entry: TranscriptEntry; isLatest: boolean }) {
   const response = entry.response;
   if (!response) return <p>{entry.text}</p>;
+  const grounded = response.status === 'grounded_answer';
   const selection = entry.selectionSnapshot ?? [];
   const usedSelectedSchedule = response.target_handler === 'scheduling_engine' && selection.length > 0;
   return (
     <div id={isLatest ? 'conversational-response-card' : undefined} className="assistant-response-card">
-      <div className="assistant-response-meta"><span className={`response-status response-${response.status}`}>{responseStatusLabel(response)}</span><span>{responseDetailLabel(response)}</span></div>
-      <p>{response.response_text}</p>
-      {response.generation_source === 'provider' && <div className="response-generation">Generated from the cited course information.</div>}
+      <div className="assistant-response-meta">
+        <span className={`response-status response-${response.status}`}>{responseStatusLabel(response)}</span>
+        {!grounded && <span>{responseDetailLabel(response)}</span>}
+      </div>
+      <p className={grounded ? 'response-answer' : undefined}>{citedAnswerText(response.response_text, response.citations)}</p>
       {usedSelectedSchedule && <div className="response-context"><strong>Selected schedule sent:</strong> {describeSelectedSections(selection)}</div>}
-      {!usedSelectedSchedule && response.extracted_courses.length > 0 && <div className="response-context"><strong>Courses identified in the question:</strong> {response.extracted_courses.join(', ')}</div>}
-      {response.citations && response.citations.length > 0 && (
-        <ol aria-label="Source citations" className="response-citations">{response.citations.map((citation, index) => {
-          const url = safeSourceUrl(citation.url);
-          return <li key={`${String(citation.record_id)}-${index}`}>{url ? <a href={url} target="_blank" rel="noopener noreferrer">{String(citation.title ?? 'Official source')}</a> : String(citation.title ?? 'Official source')}{' — '}{String(citation.locator ?? 'source text')}</li>;
-        })}</ol>
-      )}
+      {!grounded && !usedSelectedSchedule && response.extracted_courses.length > 0 && <div className="response-context"><strong>Courses identified in the question:</strong> {response.extracted_courses.join(', ')}</div>}
+      {response.citations && response.citations.length > 0 && <SourceCitations citations={response.citations} />}
       {response.actionable_guidance && <div className="response-guidance"><strong>Guidance:</strong> {response.actionable_guidance}</div>}
       {response.generation_fallback_used && <div className="response-fallback">A generated summary was unavailable, so the relevant validated source excerpts are shown directly.</div>}
       {response.missing_context.length > 0 && <div className="response-missing"><strong>Missing information:</strong> {response.missing_context.map(missingContextLabel).join(', ')}</div>}
@@ -63,14 +105,19 @@ function AssistantResponse({ entry, isLatest }: { entry: TranscriptEntry; isLate
           {Array.isArray(response.engine_result.recommendations) && response.engine_result.recommendations.length > 0 && <ul>{response.engine_result.recommendations.map((item, index) => <li key={index}>{String(item)}</li>)}</ul>}
         </div>
       )}
-      <small className="response-disclaimer">{response.disclaimer}</small>
+      {grounded ? (
+        <details className="response-source-note">
+          <summary>About this answer</summary>
+          <small className="response-disclaimer">{response.disclaimer}</small>
+        </details>
+      ) : <small className="response-disclaimer">{response.disclaimer}</small>}
     </div>
   );
 }
 
 export const ConversationalAssistant: React.FC<Props> = ({
   defaultProfileId = SAMPLE_PROFILES[0].student_id, defaultWorkHours = 5, defaultDifficulty = 1,
-  defaultSatisfaction = 'yes', defaultRecentCourses = 'CDA4240C, CDA4102, MAC2313', selectedSections = [], informationSourcesByCourse, onOverrideHandoff, accountId = null,
+  defaultSatisfaction = 'yes', defaultRecentCourses = 'CDA4240C, CDA4102, MAC2313', selectedSections = [], informationSourcesByCourse, onOverrideHandoff, accountId = null, configuredTimeoutMs = DEFAULT_CONVERSATION_REQUEST_TIMEOUT_MS,
 }) => {
   const [message, setMessage] = useState('');
   const [studentId, setStudentId] = useState(defaultProfileId);
@@ -85,15 +132,14 @@ export const ConversationalAssistant: React.FC<Props> = ({
   const [sourceSection, setSourceSection] = useState('');
   const [transcript, setTranscript] = useState<TranscriptEntry[]>([]);
   const [loading, setLoading] = useState(false);
-  const [pendingQuestion, setPendingQuestion] = useState('');
-  const [pendingStage, setPendingStage] = useState(0);
+  const [pendingLabel, setPendingLabel] = useState('Waiting for the service…');
   const [error, setError] = useState<string | null>(null);
-  const [currentConversationId, setCurrentConversationId] = useState<string | null>(null);
+  const historyQueue = useRef<Promise<string | null>>(Promise.resolve(null));
   const [historyOpen, setHistoryOpen] = useState(false);
   const [historyLoading, setHistoryLoading] = useState(false);
   const [historyError, setHistoryError] = useState<string | null>(null);
   const [history, setHistory] = useState<ConversationSummary[]>([]);
-  const [requestTimeoutMs, setRequestTimeoutMs] = useState(DEFAULT_CONVERSATION_REQUEST_TIMEOUT_MS);
+  const requestTimeoutMs = normalizeConversationRequestTimeoutMs(configuredTimeoutMs);
   const [viewedConversation, setViewedConversation] = useState<ConversationSummary | null>(null);
   const [viewedMessages, setViewedMessages] = useState<SavedConversationMessage[]>([]);
   const [historyHeight, setHistoryHeight] = useState<number>(() => {
@@ -115,7 +161,6 @@ export const ConversationalAssistant: React.FC<Props> = ({
   const userReadOlderMessages = useRef(false);
   const currentSelection = useMemo(() => toConversationSections(selectedSections), [selectedSections]);
   const quickPrompts = useMemo(() => quickPromptsForSelection(currentSelection, informationSourcesByCourse), [currentSelection, informationSourcesByCourse]);
-  const pendingMessages = useMemo(() => pendingMessagesForRequest(pendingQuestion, currentSelection.length), [pendingQuestion, currentSelection.length]);
 
   useEffect(() => {
     const el = historyPanelRef.current;
@@ -126,7 +171,7 @@ export const ConversationalAssistant: React.FC<Props> = ({
         const newH = borderBox ? borderBox.blockSize : entry.contentRect.height;
         if (newH >= 160 && !historyExpanded) {
           setHistoryHeight((prev) => (Math.abs(prev - newH) > 4 ? newH : prev));
-          try { localStorage.setItem('smartadvisor_history_box_height', String(Math.round(newH))); } catch {}
+          try { localStorage.setItem('smartadvisor_history_box_height', String(Math.round(newH))); } catch { /* Keep the in-memory sizing. */ }
         }
       }
     });
@@ -149,7 +194,7 @@ export const ConversationalAssistant: React.FC<Props> = ({
       setHistoryHeight(nextH);
       try {
         localStorage.setItem('smartadvisor_history_box_height', String(Math.round(nextH)));
-      } catch {}
+      } catch { /* Keep the in-memory sizing. */ }
     };
 
     const handleMouseUp = () => {
@@ -178,7 +223,7 @@ export const ConversationalAssistant: React.FC<Props> = ({
       setHistoryHeight(nextH);
       try {
         localStorage.setItem('smartadvisor_history_box_height', String(Math.round(nextH)));
-      } catch {}
+      } catch { /* Keep the in-memory sizing. */ }
     };
 
     const handleTouchEnd = () => {
@@ -196,7 +241,7 @@ export const ConversationalAssistant: React.FC<Props> = ({
       e.preventDefault();
       setHistoryHeight((curr) => {
         const next = Math.max(160, curr - 25);
-        try { localStorage.setItem('smartadvisor_history_box_height', String(next)); } catch {}
+        try { localStorage.setItem('smartadvisor_history_box_height', String(next)); } catch { /* Keep the in-memory sizing. */ }
         return next;
       });
     } else if (e.key === 'ArrowDown') {
@@ -205,7 +250,7 @@ export const ConversationalAssistant: React.FC<Props> = ({
         const workspaceEl = transcriptRef.current?.closest('.conversation-workspace') as HTMLElement | null;
         const maxH = workspaceEl ? Math.max(200, workspaceEl.clientHeight - 200) : 750;
         const next = Math.min(maxH, curr + 25);
-        try { localStorage.setItem('smartadvisor_history_box_height', String(next)); } catch {}
+        try { localStorage.setItem('smartadvisor_history_box_height', String(next)); } catch { /* Keep the in-memory sizing. */ }
         return next;
       });
     }
@@ -213,17 +258,8 @@ export const ConversationalAssistant: React.FC<Props> = ({
 
   useEffect(() => { const container = transcriptRef.current; if (container && !userReadOlderMessages.current) container.scrollTop = container.scrollHeight; }, [transcript]);
   useEffect(() => {
-    let active = true;
-    void getRuntimeConfig()
-      .then((config) => { if (active) setRequestTimeoutMs(normalizeConversationRequestTimeoutMs(config.conversation_request_timeout_ms)); })
-      .catch(() => { /* Preserve the safe local default when runtime config is unavailable. */ });
-    return () => { active = false; };
+    return () => { pendingRequest.current?.abort(); };
   }, []);
-  useEffect(() => {
-    if (!loading) return;
-    const timer = window.setInterval(() => setPendingStage((current) => Math.min(current + 1, pendingMessages.length - 1)), 2200);
-    return () => window.clearInterval(timer);
-  }, [loading, pendingMessages.length]);
 
   const handleProfileChange = (profileId: string) => {
     setStudentId(profileId);
@@ -272,7 +308,7 @@ export const ConversationalAssistant: React.FC<Props> = ({
     pendingRequest.current = controller;
     userReadOlderMessages.current = false;
     setTranscript((current) => appendTranscriptEntry(current, { id: ++entryId.current, role: 'user', text: trimmed, selectionSnapshot }));
-    setMessage(''); setPendingQuestion(trimmed); setPendingStage(0); setLoading(true); setError(null);
+    setMessage(''); setPendingLabel('Waiting for the service…'); setLoading(true); setError(null);
     const recentCourses = recentCoursesInput.split(',').map((course) => course.trim()).filter(Boolean);
     const selectedTerm = commonSelectedTerm(selectionSnapshot);
     const manualTerm = normalizeTermInput(sourceTerm);
@@ -287,42 +323,65 @@ export const ConversationalAssistant: React.FC<Props> = ({
       session_evidence: sessionEvidence,
       session_context: sourceContext ?? (manualTerm || sourceSection.trim() ? { course_code: '', term_id: manualTerm ? String(manualTerm) : null, section: sourceSection.trim() || null } : selectedSourceContext),
     };
-    let persistedConversationId = currentConversationId;
     if (accountId) {
       setHistoryError(null);
-      try {
-        if (!persistedConversationId) {
-          persistedConversationId = await createConversation(accountId, trimmed);
-          setCurrentConversationId(persistedConversationId);
+      historyQueue.current = historyQueue.current.then(async (id) => {
+        const started = performance.now();
+        try {
+          id ??= await createConversation(accountId, trimmed);
+          await saveConversationMessage(accountId, id, 'user', trimmed, safeHistoryMetadata(null, selectionSnapshot));
+          if (import.meta.env.DEV) console.debug('[SmartAdvisor] saved user history', Math.round(performance.now() - started));
+        } catch (caught) {
+          if (isCurrentConversationEpoch(requestEpoch, sessionEpoch.current)) setHistoryError(historyFailureMessage(caught, 'write'));
+          if (import.meta.env.DEV) console.debug('[SmartAdvisor] user history save failed', Math.round(performance.now() - started));
         }
-        await saveConversationMessage(accountId, persistedConversationId, 'user', trimmed, safeHistoryMetadata(null, selectionSnapshot));
-      } catch (caught) {
-        setHistoryError(historyFailureMessage(caught, 'write'));
-      }
+        return id;
+      });
     }
+    const requestStarted = performance.now();
     try {
       const timeout = window.setTimeout(() => controller.abort('timeout'), requestTimeoutMs);
-      const response = await sendConversationMessage(payload, controller.signal).finally(() => window.clearTimeout(timeout));
+      const response = await sendConversationMessage(payload, controller.signal, (progress) => {
+        if (!isCurrentConversationEpoch(requestEpoch, sessionEpoch.current) || controller.signal.aborted) return;
+        const label = conversationProgressLabel(progress.stage);
+        if (label) setPendingLabel(label);
+        if (import.meta.env.DEV) console.debug('[SmartAdvisor] conversation', progress.request_id, progress.stage, progress.outcome, progress.elapsed_ms);
+      }).finally(() => window.clearTimeout(timeout));
       if (!isCurrentConversationEpoch(requestEpoch, sessionEpoch.current)) return;
       if (response.acquired_evidence?.length) setSessionEvidence((current) => mergeSessionEvidence(current, response.acquired_evidence ?? []));
       if (response.source_scope?.course_code) setSourceContext(response.source_scope);
       if (response.target_handler === 'online_override_eligibility_engine') onOverrideHandoff?.(response.extracted_courses[0]);
       setTranscript((current) => appendTranscriptEntry(current, { id: ++entryId.current, role: 'assistant', text: response.response_text, response, selectionSnapshot }));
-      if (accountId && persistedConversationId) {
-        void saveConversationMessage(accountId, persistedConversationId, 'assistant', response.response_text, safeHistoryMetadata(response, selectionSnapshot))
-          .catch((caught) => setHistoryError(historyFailureMessage(caught, 'write')));
+      if (accountId) {
+        historyQueue.current = historyQueue.current.then(async (id) => {
+          if (!id) return id;
+          const started = performance.now();
+          try {
+            await saveConversationMessage(accountId, id, 'assistant', response.response_text, safeHistoryMetadata(response, selectionSnapshot));
+            if (import.meta.env.DEV) console.debug('[SmartAdvisor] saved assistant history', Math.round(performance.now() - started));
+          } catch (caught) {
+            if (isCurrentConversationEpoch(requestEpoch, sessionEpoch.current)) setHistoryError(historyFailureMessage(caught, 'write'));
+            if (import.meta.env.DEV) console.debug('[SmartAdvisor] assistant history save failed', Math.round(performance.now() - started));
+          }
+          return id;
+        });
       }
     } catch (caught) {
       if (!isCurrentConversationEpoch(requestEpoch, sessionEpoch.current) || (controller.signal.aborted && controller.signal.reason !== 'timeout')) return;
       const detail = controller.signal.reason === 'timeout' ? 'The request timed out before the service completed.' : caught instanceof ApiError ? caught.message : 'Failed to communicate with the conversational service.';
       setError(detail);
       setTranscript((current) => appendTranscriptEntry(current, { id: ++entryId.current, role: 'assistant', text: detail, failed: true, selectionSnapshot }));
-    } finally { if (isCurrentConversationEpoch(requestEpoch, sessionEpoch.current)) setLoading(false); }
+    } finally {
+      if (import.meta.env.DEV) console.debug('[SmartAdvisor] browser request elapsed ms', Math.round(performance.now() - requestStarted));
+      if (pendingRequest.current === controller) pendingRequest.current = null;
+      if (isCurrentConversationEpoch(requestEpoch, sessionEpoch.current)) setLoading(false);
+    }
   };
 
   const clearChat = () => {
     sessionEpoch.current += 1; pendingRequest.current?.abort(); pendingRequest.current = null;
-    setTranscript([]); setSessionEvidence([]); setSourceContext(null); setSourceTerm(''); setSourceSection(''); setError(null); setLoading(false); setMessage(''); setCurrentConversationId(null);
+    historyQueue.current = Promise.resolve(null);
+    setTranscript([]); setSessionEvidence([]); setSourceContext(null); setSourceTerm(''); setSourceSection(''); setError(null); setLoading(false); setMessage('');
   };
 
   return (
@@ -458,7 +517,7 @@ export const ConversationalAssistant: React.FC<Props> = ({
         </article>)}
         {loading && <div className="chat-pending" role="status" aria-live="polite">
           <div className="pending-progress-track" aria-hidden="true"><span /></div>
-          <div className="pending-message"><span className="pending-dots" aria-hidden="true"><i /><i /><i /></span>{pendingMessages[pendingStage]}</div>
+          <div className="pending-message"><span className="pending-dots" aria-hidden="true"><i /><i /><i /></span>{pendingLabel}</div>
         </div>}
       </div>
       {error && <div className="conversation-error" role="alert">{error}</div>}

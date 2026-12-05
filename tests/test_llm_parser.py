@@ -122,6 +122,25 @@ class TestGeminiStructuredParserMocked(unittest.TestCase):
         self.assertEqual(result.model_id, DEFAULT_GEMINI_MODEL)
         self.assertFalse(result.needs_clarification)
 
+    def test_implicit_syllabus_question_gets_minimal_planner_context(self):
+        mock_client = MagicMock()
+        mock_client.models.generate_content.return_value.text = json.dumps({
+            "intent": "future_rag_candidate",
+            "course_codes": [],
+            "is_uncertain": False,
+        })
+        parser = GeminiStructuredParser(api_key="test-key", client=mock_client)
+
+        result = parser.parse("How much is the final worth?", context={
+            "selected_sections": [{"course": "MAP 3305", "section": "003", "crn": "16355"}],
+        })
+
+        self.assertEqual(result.intent, INTENT_INFORMATIONAL_RAG)
+        self.assertEqual(result.course_codes, [])
+        prompt = mock_client.models.generate_content.call_args.kwargs["contents"]
+        self.assertIn("Planner selection for intent context: MAP3305", prompt)
+        self.assertNotIn("16355", prompt)
+
     def test_direct_adapter_honors_environment_model_and_explicit_override(self):
         with patch.dict(os.environ, {"GEMINI_MODEL": "environment-model"}):
             self.assertEqual(

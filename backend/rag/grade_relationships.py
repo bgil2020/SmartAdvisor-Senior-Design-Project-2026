@@ -13,6 +13,29 @@ NUMBER_TOKEN = r"\d+(?:\.\d+)?%?"
 GRADE_LABEL = r"[ABCDF][+-]?"
 RANGE_SEPARATOR = r"(?:-|–|—|to|through)"
 
+_LETTER_GRADE_QUESTION = re.compile(
+    rf"(?i:\b(?:get|earn|make|receive|qualify\s+for|need\s+for)\s+an?\s+)"
+    rf"(?P<grade>{GRADE_LABEL})(?=\s*(?:[?.!,]|$|(?i:\b(?:in|for|on|overall|grade)\b)))"
+)
+
+
+_GRADE_COMPONENTS_QUESTION = re.compile(
+    r"\b(?:what\s+(?:counts?|contributes?)\s+(?:towards?|to)|"
+    r"how\s+(?:much\s+of|is|will|do\s+i\s+calculate)|"
+    r"what\s+makes\s+up)\s+(?:(?:my|the|our|your)\s+)?(?:final\s+)?grade\b",
+    re.I,
+)
+
+
+def asks_about_grade_components(question: str) -> bool:
+    return bool(_GRADE_COMPONENTS_QUESTION.search(question))
+
+
+def requested_letter_grade(question: str) -> str | None:
+    """Recognize an explicit letter-grade target without treating articles as grades."""
+    match = _LETTER_GRADE_QUESTION.search(question)
+    return match.group("grade") if match else None
+
 
 def normalize_number(value: str) -> str:
     try:
