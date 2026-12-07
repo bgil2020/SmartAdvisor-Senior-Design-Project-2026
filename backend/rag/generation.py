@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import concurrent.futures
 import os
+import re
 from abc import ABC, abstractmethod
 from typing import Any
 
@@ -25,6 +26,14 @@ def _clean_response_schema(value: Any) -> Any:
     if isinstance(value, list):
         return [_clean_response_schema(item) for item in value]
     return value
+
+
+def _parse_grounded_proposal(raw_text: str) -> GroundedProposal:
+    cleaned = (raw_text or "").strip()
+    if cleaned.startswith("```"):
+        cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned, flags=re.I)
+        cleaned = re.sub(r"\s*```$", "", cleaned).strip()
+    return GroundedProposal.model_validate_json(cleaned)
 
 
 class GroundedProposal(BaseModel):
@@ -81,7 +90,7 @@ class GeminiRAGProvider(BaseRAGProvider):
             response = future.result(timeout=self.timeout_seconds)
         finally:
             executor.shutdown(wait=False, cancel_futures=True)
-        return GroundedProposal.model_validate_json(response.text or "")
+        return _parse_grounded_proposal(response.text or "")
 
 
 class OpenRouterRAGProvider(BaseRAGProvider):
@@ -146,6 +155,19 @@ class OpenRouterRAGProvider(BaseRAGProvider):
         client = self._client or httpx.Client(timeout=self.timeout_seconds)
         try:
             response = client.post(self.endpoint, headers=headers, json=payload)
+            if response.status_code in {400, 404} and "provider" in payload:
+                fallback_payload = {
+                    **{k: v for k, v in payload.items() if k not in {"provider", "response_format"}},
+                    "response_format": {"type": "json_object"},
+                    "messages": [
+                        {
+                            "role": "system",
+                            "content": system_instruction + ' Return JSON: {"answer": "...", "cited_source_ids": ["..."]}.',
+                        },
+                        payload["messages"][1],
+                    ],
+                }
+                response = client.post(self.endpoint, headers=headers, json=fallback_payload)
             response.raise_for_status()
             body = response.json()
         finally:
@@ -160,7 +182,7 @@ class OpenRouterRAGProvider(BaseRAGProvider):
         actual_model = body.get("model")
         if isinstance(actual_model, str) and actual_model.strip():
             self.model_id = actual_model.strip()
-        return GroundedProposal.model_validate_json(content)
+        return _parse_grounded_proposal(content)
 
 
 def provider_from_environment() -> BaseRAGProvider | None:

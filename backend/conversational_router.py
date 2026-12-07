@@ -3,6 +3,7 @@ import asyncio
 import json
 import os
 import re
+import threading
 from time import monotonic
 from typing import Any, Literal
 from uuid import uuid4
@@ -30,6 +31,7 @@ from backend.source_cache import (
     foreground_active,
     foreground_source_priority,
     has_cached_source,
+    pop_preempted_prefetch,
     prefetch_enabled,
     prefetch_slot,
     preempt_unrelated_prefetch,
@@ -315,7 +317,7 @@ def prefetch_section(req: PrefetchSection):
             endpoint = "/conversation/prefetch"
             _log_source_progress(endpoint, request_id, "syllabus_prefetch", "started", 0)
             try:
-                with background_prefetch_scope(course):
+                with background_prefetch_scope(course, term=req.term, section=req.section, crn=crn):
                     outcome = _acquire_source("syllabus", course, req.term, req.section, crn=crn, background=True)
             except Exception:
                 _log_source_progress(endpoint, request_id, "syllabus_prefetch", "error",
@@ -380,10 +382,29 @@ async def stream_conversation(req: ConversationRequest):
                              headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
 
 
+def _resume_preempted_prefetch() -> None:
+    if not prefetch_enabled() or foreground_active() or prefetch_slot.locked():
+        return
+    pending = pop_preempted_prefetch()
+    if pending is None:
+        return
+    course, term, section, crn = pending
+    if not term or not section:
+        return
+    threading.Thread(
+        target=prefetch_section,
+        args=(PrefetchSection(course=course, term=term, section=section, crn=crn),),
+        daemon=True,
+    ).start()
+
+
 @router.post("/conversation", response_model=ConversationResponse)
 def handle_conversation(req: ConversationRequest):
-    with foreground_source_priority():
-        return _handle_conversation(req)
+    try:
+        with foreground_source_priority():
+            return _handle_conversation(req)
+    finally:
+        _resume_preempted_prefetch()
 
 
 _SYLLABUS_QUERY_TYPOS = {
@@ -550,7 +571,7 @@ def _handle_conversation(req: ConversationRequest):
     llm_resolved = getattr(parsed_result, "resolved_query", None)
     if parser_source == "llm" and llm_resolved:
         effective_query = llm_resolved
-    elif disposition == DISPOSITION_CLARIFY and _FOLLOWUP_PHRASE.match(message) and req.conversation_history:
+    elif _FOLLOWUP_PHRASE.match(message) and req.conversation_history:
         attached_for_followup = req.selected_sections or req.sections or []
         followup_courses = _resolved_message_courses(
             message, extracted_courses, parser_source, attached_for_followup,
@@ -571,10 +592,11 @@ def _handle_conversation(req: ConversationRequest):
             rewritten_policy = build_conversation_response(rewritten)
             if rewritten_policy.get("disposition") != DISPOSITION_CLARIFY:
                 effective_query = rewritten
-                disposition = rewritten_policy.get("disposition")
-                target_handler = rewritten_policy.get("target_handler")
-                response_code = rewritten_policy.get("response_code", response_code)
-                response_text = rewritten_policy.get("response_text", response_text)
+                if disposition == DISPOSITION_CLARIFY:
+                    disposition = rewritten_policy.get("disposition")
+                    target_handler = rewritten_policy.get("target_handler")
+                    response_code = rewritten_policy.get("response_code", response_code)
+                    response_text = rewritten_policy.get("response_text", response_text)
                 extracted_courses = followup_courses
 
     def _build_response(**kwargs) -> ConversationResponse:
@@ -877,6 +899,23 @@ def _handle_conversation(req: ConversationRequest):
             }
             for source in rag.sources
         ]
+        if not citations and matches:
+            citations = [
+                {
+                    "source_id": (record.get("source") or {}).get("source_id") or record.get("record_id"),
+                    "document_id": record.get("record_id"),
+                    "course_code": record.get("course_code"),
+                    "record_category": record.get("record_category"),
+                    "term_id": (record.get("term_scope") or {}).get("term_id"),
+                    "term_name": (record.get("term_scope") or {}).get("term_name"),
+                    "section": (record.get("section_scope") or {}).get("section"),
+                    "title": (record.get("source") or {}).get("title") or record.get("title"),
+                    "locator": "Reference syllabus" if record.get("record_category") == "syllabus" else "Course record",
+                    "url": (record.get("source") or {}).get("url"),
+                }
+                for record in matches
+                if (record.get("source") or {}).get("url")
+            ]
         response_text = rag.answer
         if rag.status == "no_relevant_evidence":
             response_text = (

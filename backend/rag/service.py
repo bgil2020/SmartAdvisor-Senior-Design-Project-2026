@@ -36,6 +36,22 @@ def _source(item: RetrievedEvidence) -> dict:
     }
 
 
+def _normalize_cited_source_ids(cited_ids: list[str], evidence: list[RetrievedEvidence]) -> list[str]:
+    known = {item.chunk_id for item in evidence}
+    normalized: list[str] = []
+    for raw_id in cited_ids:
+        cleaned = str(raw_id).strip().strip("[]")
+        if cleaned in known:
+            normalized.append(cleaned)
+        elif f"rag:{cleaned}" in known:
+            normalized.append(f"rag:{cleaned}")
+        elif cleaned.isdigit() and 1 <= int(cleaned) <= len(evidence):
+            normalized.append(evidence[int(cleaned) - 1].chunk_id)
+        else:
+            normalized.append(raw_id)
+    return list(dict.fromkeys(normalized))
+
+
 def _fallback(evidence: list[RetrievedEvidence]) -> str:
     excerpts = []
     for item in evidence[:3]:
@@ -104,7 +120,8 @@ def answer_information_question(
         try:
             progress("answer_validation")
             known = {item.chunk_id for item in evidence}
-            cited = set(proposal.cited_source_ids)
+            normalized_ids = _normalize_cited_source_ids(proposal.cited_source_ids, evidence)
+            cited = set(normalized_ids)
             if not cited or not cited.issubset(known):
                 raise ValueError("Provider cited an unknown or missing source ID")
             used = [item for item in evidence if item.chunk_id in cited]
@@ -116,8 +133,8 @@ def answer_information_question(
                 raise GradeRelationshipIncorrect("Generated grade relationship contradicts cited evidence")
             if grade_validation["verdict"] == "inconclusive":
                 raise GradeRelationshipInconclusive("Cited evidence could not verify the generated grade relationship")
-            inline_citations = " ".join(f"[{source_id}]" for source_id in proposal.cited_source_ids)
-            answer = proposal.answer if all(f"[{source_id}]" in proposal.answer for source_id in proposal.cited_source_ids) else f"{proposal.answer} {inline_citations}"
+            inline_citations = " ".join(f"[{source_id}]" for source_id in normalized_ids)
+            answer = proposal.answer if all(f"[{source_id}]" in proposal.answer for source_id in normalized_ids) else f"{proposal.answer} {inline_citations}"
             limitations = ["Citation-ID validation confirms source identity, not the truth of every generated statement."]
             if grade_validation["verdict"] == "verified":
                 limitations.append("Explicit parseable grade relationships were checked against cited text; this is not universal semantic verification.")

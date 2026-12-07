@@ -1191,6 +1191,25 @@ def test_followup_questions_work_via_llm_and_deterministic_fallback(monkeypatch)
     assert llm_followup["source_scope"]["course_code"] == "CAP4773"
     assert "classification, clustering" in llm_followup["response_text"]
 
+    # 1b) LLM sets intent + course_codes=["CAP4773"] but leaves resolved_query=None -> still carries over prior topic!
+    monkeypatch.setattr(conversational_router, "parse_query", lambda message, context=None: CanonicalParsingResult(
+        raw_message=message,
+        intent=INTENT_INFORMATIONAL_RAG,
+        course_codes=["CAP4773"],
+        resolved_query=None,
+        parser_source="llm",
+    ))
+    llm_no_rewrite = client.post("/conversation", json={
+        "message": "and what about cap?",
+        "selected_sections": selected,
+        "session_evidence": [map_record, cap_record],
+        "session_context": {"course_code": "MAP3305", "term_id": "202701", "section": "001"},
+        "conversation_history": history,
+    }).json()
+    assert llm_no_rewrite["status"] == "grounded_answer", llm_no_rewrite
+    assert llm_no_rewrite["source_scope"]["course_code"] == "CAP4773"
+    assert "classification, clustering" in llm_no_rewrite["response_text"]
+
     # 2) Even if Gemini falls back to deterministic due to ServerError, follow-up still resolves CAP4773
     monkeypatch.setattr(conversational_router, "parse_query", lambda message, context=None: CanonicalParsingResult(
         raw_message=message,

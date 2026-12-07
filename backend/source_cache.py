@@ -14,7 +14,8 @@ _lock = Lock()
 _cache = OrderedDict()
 _inflight = {}
 _foreground_count = 0
-_active_prefetch: tuple[str, Event] | None = None
+_active_prefetch: tuple[str, Event, tuple[str, str, str, str | None] | None] | None = None
+_preempted_prefetch: tuple[str, str, str, str | None] | None = None
 _thread_state = local()
 prefetch_slot = Lock()
 
@@ -28,11 +29,19 @@ def prefetch_enabled():
 
 
 @contextmanager
-def background_prefetch_scope(course_code: str):
+def background_prefetch_scope(
+    course_code: str,
+    *,
+    term: str | None = None,
+    section: str | None = None,
+    crn: str | None = None,
+):
     """Track the currently prefetching course so foreground queries for another course can preempt it."""
     global _active_prefetch
     cancel_event = Event()
-    token = (str(course_code).replace(" ", "").upper(), cancel_event)
+    norm_course = str(course_code).replace(" ", "").upper()
+    target = (norm_course, str(term), str(section), crn) if term and section else None
+    token = (norm_course, cancel_event, target)
     previous_event = getattr(_thread_state, "cancel_event", None)
     _thread_state.cancel_event = cancel_event
     with _lock:
@@ -53,17 +62,31 @@ def current_acquisition_cancelled() -> bool:
 
 def preempt_unrelated_prefetch(requested_courses: set[str] | list[str] | tuple[str, ...]) -> bool:
     """Cancel an in-progress background prefetch if it is not for any requested course."""
+    global _preempted_prefetch
     normalized = {str(course).replace(" ", "").upper() for course in requested_courses if course}
     if not normalized:
         return False
     with _lock:
         if _active_prefetch is None:
             return False
-        active_course, cancel_event = _active_prefetch
+        active_course, cancel_event, target = _active_prefetch
         if active_course in normalized:
             return False
+        if target is not None:
+            _preempted_prefetch = target
         cancel_event.set()
         return True
+
+
+def pop_preempted_prefetch() -> tuple[str, str, str, str | None] | None:
+    """Pop the most recently preempted prefetch target once no foreground request is active."""
+    global _preempted_prefetch
+    with _lock:
+        if _foreground_count > 0 or _preempted_prefetch is None:
+            return None
+        target = _preempted_prefetch
+        _preempted_prefetch = None
+        return target
 
 
 def has_cached_source(key) -> bool:

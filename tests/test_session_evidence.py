@@ -281,6 +281,8 @@ def test_missing_information_does_not_refetch_loop():
     assert data["response_code"] == "SESSION_EVIDENCE_INSUFFICIENT"
     assert data["acquisition"]["additional_source_acquisitions"] == 0
     assert "did not refetch" in data["response_text"]
+    assert data["citations"]
+    assert data["citations"][0]["url"].startswith("https://fau.simplesyllabus.com/doc/sb4d8l8wb/")
 
 
 def test_nearby_legitimate_questions_still_retrieve_after_stop_word_fix():
@@ -618,3 +620,52 @@ def test_foreground_question_preempts_unrelated_background_prefetch(monkeypatch)
     assert fg_res["status"] == "acquired"
     assert ("preempted", "CAP4773") in order
     assert order.index(("preempted", "CAP4773")) < order.index(("acquired", "MAP3305"))
+
+
+def test_preempted_prefetch_resumes_after_foreground_request_finishes(monkeypatch):
+    from backend import conversational_router, source_cache
+
+    monkeypatch.setenv("SOURCE_PREFETCH_ENABLED", "true")
+    monkeypatch.setenv("SYLLABUS_ACQUISITION_ENABLED", "true")
+    monkeypatch.setenv("ACQUISITION_BROWSER_MODE", "headed")
+    monkeypatch.setenv("CATALOG_ACQUISITION_ENABLED", "false")
+    monkeypatch.setenv("SESSION_EVIDENCE_SIGNING_KEY", "offline-resume-prefetch-fixture-key")
+    monkeypatch.setattr(source_cache, "_cache", source_cache.OrderedDict())
+    monkeypatch.setattr(source_cache, "_inflight", {})
+    monkeypatch.setattr(source_cache, "_preempted_prefetch", None)
+    monkeypatch.setattr(conversational_router, "syllabus_mapping", lambda *_: True)
+
+    cap_started = threading.Event()
+    cap_resumed_done = threading.Event()
+    calls = []
+
+    def acquire(course, term, section):
+        calls.append(course)
+        if course == "CAP4773" and len([c for c in calls if c == "CAP4773"]) == 1:
+            cap_started.set()
+            waiter = threading.Event()
+            for _ in range(100):
+                if source_cache.current_acquisition_cancelled():
+                    return {"status": "prefetch_preempted", "record": None, "request_count": 0}
+                waiter.wait(0.02)
+            return {"status": "acquired", "record": record(), "request_count": 1}
+        if course == "CAP4773":
+            cap_resumed_done.set()
+            return {"status": "acquired", "record": record(), "request_count": 1}
+        return {"status": "acquired", "record": record(), "request_count": 1}
+
+    monkeypatch.setattr(conversational_router, "acquire_exact_syllabus", acquire)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        bg = pool.submit(
+            conversational_router.prefetch_section,
+            conversational_router.PrefetchSection(course="CAP4773", term="202701", section="003"),
+        )
+        assert cap_started.wait(5)
+        res = conversational_router.handle_conversation(conversational_router.ConversationRequest(
+            message="What topics are covered in MAP3305?",
+            selected_sections=[{"course": "MAP 3305", "term": "202701", "section": "001", "crn": "15394"}],
+        ))
+        assert bg.result(timeout=5)["sources"]["syllabus"] == "prefetch_preempted"
+        assert res.source_scope["course_code"] == "MAP3305"
+        assert cap_resumed_done.wait(5)
+    assert calls == ["CAP4773", "MAP3305", "CAP4773"]

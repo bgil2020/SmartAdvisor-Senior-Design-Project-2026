@@ -506,3 +506,26 @@ def test_rag_falls_back_to_openrouter_when_gemini_raises_server_error(monkeypatc
     assert result.generation_source == "provider"
     assert result.generation_fallback_used is False
     assert "Clean OpenRouter answer." in result.answer
+
+
+def test_rag_normalizes_bracketed_citation_ids_and_fenced_json():
+    from backend.rag.generation import _parse_grounded_proposal
+
+    fenced = '```json\n{"answer": "Covers data mining.", "cited_source_ids": ["[rag:cop-description]"]}\n```'
+    proposal = _parse_grounded_proposal(fenced)
+
+    class FencedProvider(BaseRAGProvider):
+        model_id = "fenced-model"
+
+        def generate(self, question, evidence):
+            return proposal
+
+    result = answer_information_question(
+        "Does COP4331 cover object-oriented design?",
+        course_codes=["COP4331"],
+        retriever=LexicalRetriever([chunk()]),
+        provider=FencedProvider(),
+    )
+    assert result.status == "answered"
+    assert result.generation_source == "provider"
+    assert result.sources[0]["source_id"] == "rag:cop-description"

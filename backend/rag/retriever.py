@@ -18,8 +18,24 @@ STOP = {
 }
 
 
+def _stem_token(token: str) -> str:
+    if len(token) > 4 and token.endswith("ies"):
+        return token[:-3] + "y"
+    if len(token) > 4 and token.endswith("ing"):
+        return token[:-3]
+    if len(token) > 3 and token.endswith("ed"):
+        return token[:-2]
+    if len(token) > 3 and token.endswith("s") and not token.endswith("ss"):
+        return token[:-1]
+    return token
+
+
 def tokens(text: str) -> list[str]:
     return [token for token in TOKEN_RE.findall(text.casefold()) if token not in STOP and len(token) > 1]
+
+
+def _stemmed_tokens(text: str) -> list[str]:
+    return [_stem_token(token) for token in tokens(text)]
 
 
 _COURSE_TOPICS_QUESTION = re.compile(
@@ -60,8 +76,11 @@ class LexicalRetriever:
     def __init__(self, chunks: list[EvidenceChunk]):
         self.chunks = chunks
         self._terms = [Counter(tokens(f"{c.course_code} {c.title} {c.locator} {c.text}")) for c in chunks]
+        self._stemmed_terms = [Counter(_stemmed_tokens(f"{c.course_code} {c.title} {c.locator} {c.text}")) for c in chunks]
         document_frequency = Counter(term for counts in self._terms for term in counts)
         self._idf = {term: math.log((1 + len(chunks)) / (1 + count)) + 1 for term, count in document_frequency.items()}
+        stemmed_df = Counter(term for counts in self._stemmed_terms for term in counts)
+        self._stemmed_idf = {term: math.log((1 + len(chunks)) / (1 + count)) + 1 for term, count in stemmed_df.items()}
 
     @classmethod
     def from_path(cls, path: Path) -> "LexicalRetriever":
@@ -70,6 +89,7 @@ class LexicalRetriever:
 
     def search(self, query: str, *, course_codes: list[str] | None = None, term_id: str | None = None, section: str | None = None, limit: int = 4) -> list[RetrievedEvidence]:
         query_terms = Counter(tokens(query))
+        stemmed_query = Counter(_stemmed_tokens(query))
         letter_grade = requested_letter_grade(query)
         grade_components = asks_about_grade_components(query)
         course_topics = asks_about_course_topics(query)
@@ -80,10 +100,12 @@ class LexicalRetriever:
         # unrelated fact is present in the course source.
         for code in requested:
             query_terms.pop(code.casefold(), None)
+            stemmed_query.pop(_stem_token(code.casefold()), None)
             for component in re.findall(r"[a-z]+|[0-9]+", code.casefold()):
                 query_terms.pop(component, None)
+                stemmed_query.pop(_stem_token(component), None)
         ranked: list[RetrievedEvidence] = []
-        for chunk, counts in zip(self.chunks, self._terms):
+        for chunk, counts, stem_counts in zip(self.chunks, self._terms, self._stemmed_terms):
             if requested and chunk.course_code not in requested:
                 continue
             if term_id and chunk.record_category == "syllabus" and chunk.term_id != str(term_id):
@@ -91,7 +113,11 @@ class LexicalRetriever:
             if section and chunk.record_category == "syllabus" and chunk.section != str(section):
                 continue
             matched = sorted(set(query_terms) & set(counts))
+            stemmed_matched = sorted(set(stemmed_query) & set(stem_counts))
             score = sum(self._idf.get(term, 0) * min(query_terms[term], counts[term]) for term in matched)
+            if not matched and stemmed_matched:
+                score = sum(0.85 * self._stemmed_idf.get(term, 0) * min(stemmed_query[term], stem_counts[term]) for term in stemmed_matched)
+                matched = stemmed_matched
             if letter_grade:
                 if chunk.record_category != "syllabus" or not any(
                     relationship["grade"] == letter_grade for relationship in extract_grade_relationships(chunk.text)
