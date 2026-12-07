@@ -4,7 +4,7 @@ import { createConversation, deleteConversation, listConversationHistory, loadCo
 import { commonSelectedTerm, describeSelectedSections, formatTerm, normalizeTermInput, singleSelectedSourceContext, toConversationSections, type ConversationSectionContext } from '../utils/planningSelection';
 import { appendTranscriptEntry, isCurrentConversationEpoch } from '../utils/conversationState';
 import { historyFailureMessage, safeHistoryMetadata } from '../utils/conversationHistory';
-import { DEFAULT_CONVERSATION_REQUEST_TIMEOUT_MS, advanceConversationProgress, conversationProgressLabel, clarificationCourseLimit, draftWithClarifiedCourse, missingContextLabel, normalizeConversationRequestTimeoutMs, quickPromptsForSelection, responseDetailLabel, type InformationSourcesByCourse } from '../utils/conversationPresentation';
+import { DEFAULT_CONVERSATION_REQUEST_TIMEOUT_MS, advanceConversationProgressEvent, conversationProgressLabel, clarificationCourseLimit, draftWithClarifiedCourse, missingContextLabel, normalizeConversationRequestTimeoutMs, nudgeConversationProgress, quickPromptsForSelection, responseDetailLabel, type InformationSourcesByCourse } from '../utils/conversationPresentation';
 import { mergeSessionEvidence, type SessionEvidenceRecord, type SessionSourceContext } from '../utils/sessionEvidence';
 
 interface SyntheticProfile { student_id: string; name: string; major: string; work_hours: number; recent_difficulty: number; satisfied: 'yes' | 'mostly' | 'no'; recent_courses: string }
@@ -157,7 +157,10 @@ export const ConversationalAssistant: React.FC<Props> = ({
   const [transcript, setTranscript] = useState<TranscriptEntry[]>([]);
   const [loading, setLoading] = useState(false);
   const [pendingStage, setPendingStage] = useState('');
+  const [pendingOutcome, setPendingOutcome] = useState('');
+  const [pendingSubStep, setPendingSubStep] = useState(0);
   const [pendingProgress, setPendingProgress] = useState(0);
+  const lastPendingLabel = useRef('');
   const [error, setError] = useState<string | null>(null);
   const historyQueue = useRef<Promise<string | null>>(Promise.resolve(null));
   const [historyOpen, setHistoryOpen] = useState(false);
@@ -286,6 +289,14 @@ export const ConversationalAssistant: React.FC<Props> = ({
 
   useEffect(() => { const container = transcriptRef.current; if (container && !userReadOlderMessages.current) container.scrollTop = container.scrollHeight; }, [transcript]);
   useEffect(() => {
+    if (!loading) return undefined;
+    const timer = window.setInterval(() => {
+      setPendingSubStep((step) => step + 1);
+      setPendingProgress((current) => nudgeConversationProgress(current, pendingStage));
+    }, 2400);
+    return () => window.clearInterval(timer);
+  }, [loading, pendingStage]);
+  useEffect(() => {
     return () => { pendingRequest.current?.abort(); };
   }, []);
 
@@ -336,7 +347,8 @@ export const ConversationalAssistant: React.FC<Props> = ({
     pendingRequest.current = controller;
     userReadOlderMessages.current = false;
     setTranscript((current) => appendTranscriptEntry(current, { id: ++entryId.current, role: 'user', text: trimmed, selectionSnapshot }));
-    setMessage(''); setPendingStage(''); setPendingProgress(0); setLoading(true); setError(null);
+    lastPendingLabel.current = conversationProgressLabel('') ?? '';
+    setMessage(''); setPendingStage(''); setPendingOutcome(''); setPendingSubStep(0); setPendingProgress(6); setLoading(true); setError(null);
     const recentCourses = recentCoursesInput.split(',').map((course) => course.trim()).filter(Boolean);
     const selectedTerm = commonSelectedTerm(selectionSnapshot);
     const manualTerm = normalizeTermInput(sourceTerm);
@@ -372,8 +384,16 @@ export const ConversationalAssistant: React.FC<Props> = ({
       const timeout = window.setTimeout(() => controller.abort('timeout'), requestTimeoutMs);
       const response = await sendConversationMessage(payload, controller.signal, (progress) => {
         if (!isCurrentConversationEpoch(requestEpoch, sessionEpoch.current) || controller.signal.aborted) return;
-        if (conversationProgressLabel(progress.stage)) setPendingStage(progress.stage);
-        setPendingProgress((current) => advanceConversationProgress(current, progress.stage));
+        const nextLabel = conversationProgressLabel(progress.stage, progress.outcome);
+        if (nextLabel) {
+          setPendingStage(progress.stage);
+          setPendingOutcome(progress.outcome);
+          if (nextLabel !== lastPendingLabel.current) {
+            lastPendingLabel.current = nextLabel;
+            setPendingSubStep(0);
+          }
+        }
+        setPendingProgress((current) => advanceConversationProgressEvent(current, progress.stage, progress.outcome));
         if (import.meta.env.DEV) console.debug('[SmartAdvisor] conversation', progress.request_id, progress.stage, progress.outcome, progress.elapsed_ms);
       }).finally(() => window.clearTimeout(timeout));
       if (!isCurrentConversationEpoch(requestEpoch, sessionEpoch.current)) return;
@@ -410,7 +430,8 @@ export const ConversationalAssistant: React.FC<Props> = ({
   const clearChat = () => {
     sessionEpoch.current += 1; pendingRequest.current?.abort(); pendingRequest.current = null;
     historyQueue.current = Promise.resolve(null);
-    setTranscript([]); setSessionEvidence([]); setSourceContext(null); setSourceTerm(''); setSourceSection(''); setError(null); setLoading(false); setMessage('');
+    lastPendingLabel.current = '';
+    setTranscript([]); setSessionEvidence([]); setSourceContext(null); setSourceTerm(''); setSourceSection(''); setPendingStage(''); setPendingOutcome(''); setPendingSubStep(0); setPendingProgress(0); setError(null); setLoading(false); setMessage('');
   };
 
   return (
@@ -547,21 +568,29 @@ export const ConversationalAssistant: React.FC<Props> = ({
             formRef.current?.querySelector('textarea')?.focus();
           }} /> : <><p>{entry.text}</p><small>Selection at send time: {describeSelectedSections(entry.selectionSnapshot ?? [])}</small></>}
         </article>)}
-        {loading && <div className="chat-pending" role="status" aria-live="polite">
-          <div className="pending-message">
-            {conversationProgressLabel(pendingStage) ?? 'Waiting for the service…'}
-            <span className="pending-dots" aria-hidden="true"><i /><i /><i /></span>
-          </div>
-          {pendingStage === 'source_queue' && <p className="pending-detail">We’ll use the saved source if it’s ready, or continue the lookup when a slot opens.</p>}
-          {pendingStage === 'syllabus_fetch' && <p className="pending-detail">Loading the official document for the selected section.</p>}
-          <div className="pending-skeleton" aria-hidden="true">
-            {[100, 83, 62].map((lineWidth) => (
-              <div className="pending-skeleton-line" key={lineWidth} style={{ width: `${lineWidth}%` }}>
-                <span style={{ width: `${Math.min(100, pendingProgress / lineWidth * 100)}%` }} />
+        {loading && (() => {
+          const pendingText = conversationProgressLabel(pendingStage, pendingOutcome, pendingSubStep) ?? 'Getting things started';
+          return (
+            <div className="chat-pending" role="status" aria-live="polite">
+              <div className="pending-message">
+                <span className="pending-label" key={pendingText}>{pendingText}</span>
+                <span className="pending-dots" aria-hidden="true"><i /><i /><i /></span>
               </div>
-            ))}
-          </div>
-        </div>}
+              <div className="pending-skeleton" aria-hidden="true">
+                {[100, 83, 62].map((lineWidth) => (
+                  <div className="pending-skeleton-line" key={lineWidth} style={{ width: `${lineWidth}%` }}>
+                    <span
+                      style={{
+                        width: `${Math.min(100, pendingProgress / lineWidth * 100)}%`,
+                        backgroundPosition: `${Math.min(100, pendingProgress)}% 50%`,
+                      }}
+                    />
+                  </div>
+                ))}
+              </div>
+            </div>
+          );
+        })()}
       </div>
       {error && <div className="conversation-error" role="alert">{error}</div>}
       <div className="quick-prompts">{quickPrompts.map((prompt) => <button type="button" key={prompt} onClick={() => setMessage(prompt)}>{prompt}</button>)}{currentSelection.length === 1 && quickPrompts.length === 0 && <span className="quick-prompts-note">Source-based suggestions are unavailable for this course in the current deployment. Schedule questions remain available.</span>}</div>

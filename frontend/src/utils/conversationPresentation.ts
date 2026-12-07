@@ -94,43 +94,218 @@ export function draftWithClarifiedCourse(question: string, draft: string, course
   return prefix + next.join(' and ');
 }
 
-export function conversationProgressLabel(stage: string): string | undefined {
-  switch (stage) {
-    case 'routing': return 'Checking your question…';
-    case 'source_cache': return 'Checking for available source evidence…';
-    case 'saved_source': return 'Using previously retrieved source evidence…';
-    case 'source_queue': return 'Waiting for a source lookup…';
-    case 'banner_syllabus': return 'Finding the syllabus for your selected section…';
-    case 'library_search': return 'Searching the public syllabus library…';
-    case 'syllabus_fetch': return 'Opening the syllabus…';
-    case 'catalog_fetch': return 'Opening the official catalog description…';
-    case 'source_validation': return 'Validating the source…';
-    case 'retrieval': return 'Finding the relevant passages…';
-    case 'generation': return 'Generating an answer…';
-    case 'answer_validation': return 'Checking the answer against its citations…';
-    case 'excerpt_fallback': return 'Preparing cited source excerpts…';
+const STAGE_LABELS: Record<string, readonly string[]> = {
+  idle: [
+    'Getting things started',
+    'Preparing your question',
+  ],
+  routing: [
+    'Reading your question',
+  ],
+  intent_parser: [
+    'Understanding what you need',
+  ],
+  source_cache: [
+    'Checking saved course details',
+  ],
+  saved_source: [
+    'Found your saved course info',
+  ],
+  source_queue: [
+    'Preparing to look up your course',
+    'Getting the syllabus lookup ready',
+    'Checking if your course info is ready',
+  ],
+  banner_syllabus: [
+    'Looking up your section syllabus',
+    'Connecting to your section details',
+    'Checking for your section syllabus',
+  ],
+  library_search: [
+    'Searching the syllabus library',
+    'Scanning available course syllabi',
+    'Matching your course and semester',
+  ],
+  syllabus_fetch: [
+    'Opening your course syllabus',
+    'Loading the syllabus document',
+    'Reading through syllabus sections',
+    'Gathering key course details',
+  ],
+  catalog_fetch: [
+    'Loading the official course description',
+    'Reading course catalog details',
+  ],
+  source_validation: [
+    'Reviewing your course document',
+  ],
+  source_result: [
+    'Organizing your course details',
+  ],
+  retrieval: [
+    'Finding the most helpful details',
+    'Matching details to your question',
+  ],
+  generation: [
+    'Putting your answer together',
+    'Reviewing key course details',
+    'Polishing your response',
+  ],
+  answer_validation: [
+    'Double-checking every detail',
+  ],
+  excerpt_fallback: [
+    'Pulling key highlights from your syllabus',
+  ],
+};
+
+function outcomeLabelGroup(stage: string, outcome?: string): readonly string[] | undefined {
+  if (!outcome) return undefined;
+  if (stage === 'source_queue' && (outcome === 'joined' || outcome === 'waiting_for_other_syllabus')) {
+    return ['Joining an active course lookup', 'Checking if your course info is ready'];
   }
+  if (stage === 'banner_syllabus') {
+    if (outcome === 'banner_exact_source_selected' || outcome === 'banner_public_handoff_selected') {
+      return ['Located your section syllabus', 'Preparing to open your syllabus'];
+    }
+    if (outcome === 'resolving_selected_section') {
+      return ['Finding the syllabus for your section', 'Checking your selected section'];
+    }
+  }
+  if (stage === 'library_search') {
+    if (['starting_playwright', 'launching_chromium', 'creating_browser_context', 'opening_library'].includes(outcome)) {
+      return ['Connecting to the syllabus library', 'Starting up the syllabus search'];
+    }
+    if (['navigating_library', 'library_dom_ready'].includes(outcome)) {
+      return ['Opening the syllabus library', 'Loading the syllabus catalog'];
+    }
+    if (
+      ['waiting_for_enabled_term_control', 'opening_term_dropdown', 'opening_term_dropdown_by_keyboard', 'waiting_for_term_dropdown_to_close'].includes(outcome)
+      || outcome.includes('term_group_')
+    ) {
+      return ['Selecting your semester', 'Matching your term in the library'];
+    }
+    if ([
+      'subject_filter', 'waiting_for_filter_controls', 'opening_filters_panel', 'waiting_for_subject_control',
+      'opening_subject_dropdown', 'typing_subject_prefix', 'selecting_subject_option', 'course_number_filter',
+    ].includes(outcome)) {
+      return ['Narrowing down by your course', 'Filtering the syllabus catalog'];
+    }
+    if (['filling_search_input', 'typing_search_query', 'submitting_search', 'searching_without_term_filter'].includes(outcome)) {
+      return ['Searching for your syllabus', 'Looking up matching courses'];
+    }
+    if (['scrolling_to_library_results', 'waiting_for_exact_result', 'checking_filtered_results', 'next_results_page'].includes(outcome)) {
+      return ['Browsing matching syllabi', 'Checking available course syllabi'];
+    }
+    if (['hovering_exact_result_card', 'exact_result_link_found', 'course_result_links_found'].includes(outcome)) {
+      return ['Found the matching syllabus', 'Preparing to open your syllabus'];
+    }
+  }
+  return undefined;
+}
+
+export function conversationProgressLabel(stage: string, outcome?: string, subStep = 0): string | undefined {
+  if (!stage) {
+    const idleLabels = STAGE_LABELS.idle;
+    return idleLabels[Math.min(subStep, idleLabels.length - 1)];
+  }
+  const labels = outcomeLabelGroup(stage, outcome) ?? STAGE_LABELS[stage];
+  if (!labels?.length) return undefined;
+  return labels[Math.min(Math.max(0, subStep), labels.length - 1)];
 }
 
 const conversationMilestones: Record<string, number> = {
-  routing: 8,
+  routing: 10,
   intent_parser: 16,
   source_cache: 22,
-  source_queue: 28,
-  banner_syllabus: 38,
-  library_search: 38,
-  syllabus_fetch: 53,
-  catalog_fetch: 53,
+  source_queue: 27,
+  banner_syllabus: 34,
+  library_search: 30,
+  syllabus_fetch: 57,
+  catalog_fetch: 57,
   source_validation: 69,
   saved_source: 73,
-  source_result: 75,
-  retrieval: 80,
-  generation: 88,
-  excerpt_fallback: 92,
-  answer_validation: 96,
+  source_result: 76,
+  retrieval: 82,
+  generation: 89,
+  excerpt_fallback: 93,
+  answer_validation: 97,
   complete: 100,
 };
 
+const libraryOutcomeMilestones: Record<string, number> = {
+  starting_playwright: 31,
+  launching_chromium: 33,
+  creating_browser_context: 35,
+  opening_library: 37,
+  navigating_library: 39,
+  library_dom_ready: 41,
+  waiting_for_enabled_term_control: 43,
+  opening_term_dropdown: 43,
+  opening_term_dropdown_by_keyboard: 43,
+  waiting_for_term_dropdown_to_close: 45,
+  subject_filter: 46,
+  waiting_for_filter_controls: 46,
+  opening_filters_panel: 47,
+  waiting_for_subject_control: 47,
+  opening_subject_dropdown: 48,
+  typing_subject_prefix: 48,
+  selecting_subject_option: 49,
+  course_number_filter: 49,
+  filling_search_input: 50,
+  typing_search_query: 50,
+  submitting_search: 51,
+  searching_without_term_filter: 50,
+  scrolling_to_library_results: 52,
+  waiting_for_exact_result: 52,
+  checking_filtered_results: 52,
+  next_results_page: 53,
+  hovering_exact_result_card: 54,
+  exact_result_link_found: 55,
+  course_result_links_found: 54,
+};
+
+const stageCeilings: Record<string, number> = {
+  '': 9,
+  routing: 14,
+  intent_parser: 20,
+  source_cache: 25,
+  source_queue: 31,
+  banner_syllabus: 54,
+  library_search: 55,
+  syllabus_fetch: 67,
+  catalog_fetch: 67,
+  source_validation: 72,
+  saved_source: 75,
+  source_result: 80,
+  retrieval: 87,
+  generation: 95,
+  excerpt_fallback: 96,
+  answer_validation: 99,
+};
+
+function outcomeMilestone(stage: string, outcome?: string): number {
+  if (!outcome) return conversationMilestones[stage] ?? 0;
+  if (stage === 'banner_syllabus' && (outcome === 'banner_exact_source_selected' || outcome === 'banner_public_handoff_selected')) {
+    return 52;
+  }
+  if (stage === 'library_search') {
+    if (outcome in libraryOutcomeMilestones) return libraryOutcomeMilestones[outcome];
+    if (outcome.includes('term_group_')) return 44;
+  }
+  return conversationMilestones[stage] ?? 0;
+}
+
 export function advanceConversationProgress(previous: number, stage: string): number {
   return Math.max(previous, conversationMilestones[stage] ?? 0);
+}
+
+export function advanceConversationProgressEvent(previous: number, stage: string, outcome?: string): number {
+  return Math.max(previous, outcomeMilestone(stage, outcome));
+}
+
+export function nudgeConversationProgress(previous: number, stage: string): number {
+  const ceiling = stageCeilings[stage] ?? 95;
+  if (previous >= ceiling) return previous;
+  return Math.min(ceiling, previous + 2);
 }

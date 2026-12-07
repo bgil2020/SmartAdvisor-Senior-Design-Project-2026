@@ -361,27 +361,49 @@ a.response-citation-title:focus-visible, .response-source-note summary:focus-vis
 .response-disclaimer { padding-top: .5rem; border-top: 1px solid #f1f5f9; color: #64748b; font-style: italic; }
 .chat-pending { width: min(92%, 30rem); overflow: hidden; color: #334155; background: #fff; border: 1px solid #dbe3ef; border-radius: 10px; box-shadow: 0 3px 12px rgba(15, 23, 42, .06); font-size: .75rem; }
 .pending-message { display: flex; align-items: center; gap: .55rem; padding: .7rem .8rem .55rem; font-weight: 650; }
-.pending-detail { margin: 0; padding: 0 .8rem .65rem; color: #475569; }
+.pending-label { animation: pending-label-in .4s ease-out; }
 .pending-dots { display: inline-flex; align-items: center; gap: .22rem; flex: none; }
 .pending-dots i { width: .3rem; height: .3rem; border-radius: 50%; background: #2563eb; animation: pending-dot-bounce 1.3s ease-in-out infinite; }
 .pending-dots i:nth-child(2) { animation-delay: .15s; }
 .pending-dots i:nth-child(3) { animation-delay: .3s; }
 .pending-skeleton { display: grid; gap: .5rem; padding: 0 .8rem .9rem; }
-.pending-skeleton-line { height: .52rem; overflow: hidden; border-radius: 999px; background: #e2e8f0; }
-.pending-skeleton-line span { position: relative; display: block; height: 100%; overflow: hidden; border-radius: inherit; background: linear-gradient(90deg, #93baf5, #4f87e9); transition: width .35s ease-out; }
+.pending-skeleton-line {
+  height: .52rem;
+  overflow: hidden;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #e2e8f0 0%, #edf2f7 50%, #e2e8f0 100%);
+  background-size: 200% 100%;
+  animation: pending-track-shimmer 2.8s ease-in-out infinite;
+}
+.pending-skeleton-line span {
+  position: relative;
+  display: block;
+  height: 100%;
+  overflow: hidden;
+  border-radius: inherit;
+  background: linear-gradient(90deg, #93c5fd 0%, #60a5fa 28%, #3b82f6 56%, #2563eb 80%, #4f46e5 100%);
+  background-size: 240% 100%;
+  transition: width 1.35s cubic-bezier(0.22, 1, 0.36, 1), background-position 2.4s ease-in-out;
+}
+.pending-skeleton-line:nth-child(2) span { transition-delay: .08s, .12s; }
+.pending-skeleton-line:nth-child(3) span { transition-delay: .16s, .24s; }
 .pending-skeleton-line span::after {
   content: "";
   position: absolute;
   inset: 0;
-  background: linear-gradient(90deg, transparent 25%, rgb(255 255 255 / 55%) 50%, transparent 75%);
-  animation: pending-shimmer 1.85s linear infinite;
+  background: linear-gradient(90deg, transparent 20%, rgb(255 255 255 / 50%) 50%, transparent 80%);
+  animation: pending-shimmer 2.3s ease-in-out infinite;
 }
+@keyframes pending-label-in { from { opacity: .45; transform: translateY(2px); } to { opacity: 1; transform: translateY(0); } }
+@keyframes pending-track-shimmer { 0% { background-position: 100% 0; } 100% { background-position: -100% 0; } }
 @keyframes pending-shimmer { from { transform: translateX(-100%); } to { transform: translateX(100%); } }
 @keyframes pending-dot-bounce {
   0%, 60%, 100% { transform: translateY(0); opacity: .5; }
   30% { transform: translateY(-.22rem); opacity: 1; }
 }
 @media (prefers-reduced-motion: reduce) {
+  .pending-label { animation: none; }
+  .pending-skeleton-line { animation: none; }
   .pending-skeleton-line span { transition: none; }
   .pending-skeleton-line span::after { display: none; }
   .pending-dots i { animation: none; }

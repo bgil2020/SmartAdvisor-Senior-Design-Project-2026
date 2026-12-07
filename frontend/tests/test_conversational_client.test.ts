@@ -3,7 +3,7 @@ import assert from 'node:assert';
 import type { ConversationRequest, ConversationResponse } from '../src/services/api';
 import { sendConversationMessage } from '../src/services/api.ts';
 import { mergeSessionEvidence, type SessionEvidenceRecord } from '../src/utils/sessionEvidence.ts';
-import { DEFAULT_CONVERSATION_REQUEST_TIMEOUT_MS, advanceConversationProgress, conversationProgressLabel, clarificationCourseLimit, draftWithClarifiedCourse, missingContextLabel, normalizeConversationRequestTimeoutMs, quickPromptsForSelection, responseDetailLabel } from '../src/utils/conversationPresentation.ts';
+import { DEFAULT_CONVERSATION_REQUEST_TIMEOUT_MS, advanceConversationProgress, advanceConversationProgressEvent, conversationProgressLabel, clarificationCourseLimit, draftWithClarifiedCourse, missingContextLabel, normalizeConversationRequestTimeoutMs, nudgeConversationProgress, quickPromptsForSelection, responseDetailLabel } from '../src/utils/conversationPresentation.ts';
 import { CHAT_RETENTION_DAYS, MAX_SAVED_CONVERSATIONS, MAX_SAVED_MESSAGE_CHARACTERS, MAX_SAVED_MESSAGES, conversationTitle, historyFailureMessage, safeHistoryMetadata } from '../src/utils/conversationHistory.ts';
 
 describe('Conversational Client Payload & State Handling', () => {
@@ -216,10 +216,44 @@ describe('Conversational Client Payload & State Handling', () => {
     ]);
   });
 
-  it('shows only recognized progress stages and ignores completion diagnostics', () => {
-    assert.match(conversationProgressLabel('library_search') ?? '', /Searching the public syllabus library/);
-    assert.match(conversationProgressLabel('excerpt_fallback') ?? '', /cited source excerpts/);
+  it('shows friendly progress statements without trailing dots and ignores completion diagnostics', () => {
+    const libraryLabel = conversationProgressLabel('library_search') ?? '';
+    const fallbackLabel = conversationProgressLabel('excerpt_fallback') ?? '';
+    assert.match(libraryLabel, /Searching the syllabus library/);
+    assert.match(fallbackLabel, /highlights from your syllabus/);
+    assert.doesNotMatch(libraryLabel, /\.\.\.|…/);
+    assert.doesNotMatch(fallbackLabel, /\.\.\.|…/);
     assert.equal(conversationProgressLabel('complete'), undefined);
+  });
+
+  it('cycles through progressive statements when loading a syllabus and advances across outcomes', () => {
+    const syllabusSteps = [0, 1, 2, 3].map((step) => conversationProgressLabel('syllabus_fetch', undefined, step));
+    assert.equal(new Set(syllabusSteps).size, 4);
+    for (const label of syllabusSteps) assert.doesNotMatch(label ?? '', /\.\.\.|…/);
+
+    const discoveryEvents: Array<[string, string]> = [
+      ['routing', 'started'],
+      ['library_search', 'starting_playwright'],
+      ['library_search', 'navigating_library'],
+      ['library_search', 'opening_term_dropdown'],
+      ['library_search', 'selecting_subject_option'],
+      ['library_search', 'submitting_search'],
+      ['library_search', 'exact_result_link_found'],
+      ['syllabus_fetch', 'started'],
+    ];
+    const labels = discoveryEvents.map(([stage, outcome]) => conversationProgressLabel(stage, outcome));
+    assert.ok(new Set(labels).size >= 7);
+
+    let progress = 0;
+    const milestones = discoveryEvents.map(([stage, outcome]) => {
+      progress = advanceConversationProgressEvent(progress, stage, outcome);
+      return progress;
+    });
+    for (let index = 1; index < milestones.length; index += 1) {
+      assert.ok(milestones[index] > milestones[index - 1]);
+    }
+    const nudged = nudgeConversationProgress(milestones[milestones.length - 1], 'syllabus_fetch');
+    assert.ok(nudged > milestones[milestones.length - 1] && nudged < 69);
   });
 
   it('fills the skeleton from streamed stages without moving backwards on a repeated lookup', () => {
