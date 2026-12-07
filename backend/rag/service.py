@@ -11,6 +11,7 @@ from .generation import BaseRAGProvider, GeminiRAGProvider, OpenRouterRAGProvide
 from .grade_relationships import (
     GradeRelationshipIncorrect,
     GradeRelationshipInconclusive,
+    requested_letter_grade,
     validate_grade_relationships,
 )
 from .models import EvidenceChunk, RAGResult, RetrievedEvidence
@@ -52,6 +53,40 @@ def _normalize_cited_source_ids(cited_ids: list[str], evidence: list[RetrievedEv
     return list(dict.fromkeys(normalized))
 
 
+def _scoped_chunks_for_llm_fallback(
+    retriever: Retriever,
+    *,
+    course_codes: list[str] | None,
+    term_id: str | None,
+    section: str | None,
+    max_chunks: int = 10,
+    max_chars: int = 12_000,
+) -> list[RetrievedEvidence]:
+    if not course_codes or len(course_codes) != 1:
+        return []
+    target_course = re.sub(r"[^A-Z0-9]", "", course_codes[0].upper())
+    chunks = getattr(retriever, "chunks", None)
+    if not chunks:
+        return []
+    selected: list[RetrievedEvidence] = []
+    total_chars = 0
+    for item in chunks:
+        if item.course_code != target_course:
+            continue
+        if term_id and item.record_category == "syllabus" and item.term_id != str(term_id):
+            continue
+        if section and item.record_category == "syllabus" and item.section != str(section):
+            continue
+        text_len = len(item.text)
+        if selected and total_chars + text_len > max_chars:
+            break
+        selected.append(RetrievedEvidence(**item.model_dump(), score=0.0, matched_terms=[]))
+        total_chars += text_len
+        if len(selected) >= max_chunks:
+            break
+    return selected
+
+
 def _fallback(evidence: list[RetrievedEvidence]) -> str:
     excerpts = []
     for item in evidence[:3]:
@@ -90,13 +125,20 @@ def answer_information_question(
             )
     progress("retrieval")
     evidence = retriever.search(question, course_codes=course_codes, term_id=term_id, section=section)
+    selected_provider = provider if provider is not None else provider_from_environment()
+    llm_semantic_fallback = False
     if not evidence:
-        scope = ", ".join(course_codes or []) or "the requested scope"
-        return RAGResult(status="no_relevant_evidence", answer=f"No relevant validated evidence was found for {scope}. I cannot answer this from the available sources.", generation_source="none", limitations=["Absence from this small corpus does not prove the information is absent from official sources."])
+        if selected_provider is not None and not requested_letter_grade(question):
+            evidence = _scoped_chunks_for_llm_fallback(
+                retriever, course_codes=course_codes, term_id=term_id, section=section,
+            )
+            llm_semantic_fallback = bool(evidence)
+        if not evidence:
+            scope = ", ".join(course_codes or []) or "the requested scope"
+            return RAGResult(status="no_relevant_evidence", answer=f"No relevant validated evidence was found for {scope}. I cannot answer this from the available sources.", generation_source="none", limitations=["Absence from this small corpus does not prove the information is absent from official sources."])
     if not course_codes and len({item.course_code for item in evidence}) > 1:
         return RAGResult(status="clarification", answer="The available evidence applies to multiple courses. Please name the course code you mean.", generation_source="none", sources=[_source(item) for item in evidence], retrieved_evidence=evidence, limitations=["No cross-course claim was generated from ambiguous evidence."])
 
-    selected_provider = provider if provider is not None else provider_from_environment()
     if selected_provider is not None:
         try:
             progress("generation")
@@ -112,9 +154,15 @@ def answer_information_question(
                     proposal = fallback_provider.generate(question, evidence)
                     selected_provider = fallback_provider
                 except Exception as exc:
+                    if llm_semantic_fallback:
+                        scope = ", ".join(course_codes or []) or "the requested scope"
+                        return RAGResult(status="no_relevant_evidence", answer=f"No relevant validated evidence was found for {scope}. I cannot answer this from the available sources.", generation_source="none", limitations=["LLM semantic lookup could not confirm an answer from the available sections."])
                     progress("excerpt_fallback", type(exc).__name__)
                     return RAGResult(status="answered", answer=_fallback(evidence), generation_source="source_excerpt_fallback", generation_fallback_used=True, generation_fallback_reason=f"Provider unavailable or rejected ({type(exc).__name__})", model_id=getattr(selected_provider, "model_id", None), sources=[_source(item) for item in evidence], retrieved_evidence=evidence, limitations=["This is an extractive fallback, not a live LLM-generated answer."])
             else:
+                if llm_semantic_fallback:
+                    scope = ", ".join(course_codes or []) or "the requested scope"
+                    return RAGResult(status="no_relevant_evidence", answer=f"No relevant validated evidence was found for {scope}. I cannot answer this from the available sources.", generation_source="none", limitations=["LLM semantic lookup could not confirm an answer from the available sections."])
                 progress("excerpt_fallback", type(primary_exc).__name__)
                 return RAGResult(status="answered", answer=_fallback(evidence), generation_source="source_excerpt_fallback", generation_fallback_used=True, generation_fallback_reason=f"Provider unavailable or rejected ({type(primary_exc).__name__})", model_id=getattr(selected_provider, "model_id", None), sources=[_source(item) for item in evidence], retrieved_evidence=evidence, limitations=["This is an extractive fallback, not a live LLM-generated answer."])
         try:
@@ -140,6 +188,9 @@ def answer_information_question(
                 limitations.append("Explicit parseable grade relationships were checked against cited text; this is not universal semantic verification.")
             return RAGResult(status="answered", answer=answer, generation_source="provider", model_id=selected_provider.model_id, sources=[_source(item) for item in used], retrieved_evidence=evidence, limitations=limitations)
         except Exception as exc:
+            if llm_semantic_fallback:
+                scope = ", ".join(course_codes or []) or "the requested scope"
+                return RAGResult(status="no_relevant_evidence", answer=f"No relevant validated evidence was found for {scope}. I cannot answer this from the available sources.", generation_source="none", limitations=["LLM semantic lookup could not confirm an answer from the available sections."])
             progress("excerpt_fallback", type(exc).__name__)
             return RAGResult(status="answered", answer=_fallback(evidence), generation_source="source_excerpt_fallback", generation_fallback_used=True, generation_fallback_reason=f"Provider unavailable or rejected ({type(exc).__name__})", model_id=getattr(selected_provider, "model_id", None), sources=[_source(item) for item in evidence], retrieved_evidence=evidence, limitations=["This is an extractive fallback, not a live LLM-generated answer."])
     progress("excerpt_fallback", "provider_unconfigured")

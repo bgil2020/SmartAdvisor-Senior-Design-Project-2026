@@ -529,3 +529,32 @@ def test_rag_normalizes_bracketed_citation_ids_and_fenced_json():
     assert result.status == "answered"
     assert result.generation_source == "provider"
     assert result.sources[0]["source_id"] == "rag:cop-description"
+
+
+def test_llm_semantic_fallback_answers_paraphrased_question_when_lexical_misses():
+    policy_chunk = chunk(
+        chunk_id="rag:late-work",
+        text="No late submissions are accepted without prior instructor approval.",
+    )
+    policy_chunk.locator = "heading:Course Policies"
+
+    class SemanticProvider(BaseRAGProvider):
+        model_id = "semantic-model"
+
+        def generate(self, question, evidence):
+            assert [item.chunk_id for item in evidence] == ["rag:late-work"]
+            return GroundedProposal(
+                answer="Late submissions are not accepted without prior instructor approval.",
+                cited_source_ids=["rag:late-work"],
+            )
+
+    result = answer_information_question(
+        "Can I turn in homework after the deadline?",
+        course_codes=["COP4331"],
+        retriever=LexicalRetriever([policy_chunk]),
+        provider=SemanticProvider(),
+    )
+    assert result.status == "answered"
+    assert result.generation_source == "provider"
+    assert "not accepted" in result.answer
+    assert result.sources[0]["source_id"] == "rag:late-work"
