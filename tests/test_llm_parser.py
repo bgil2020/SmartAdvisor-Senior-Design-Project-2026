@@ -1005,3 +1005,101 @@ def test_conversation_answers_partial_course_reference_via_llm_without_clarifica
     assert res["extracted_courses"] == ["MAC2313"]
     assert res["source_scope"]["course_code"] == "MAC2313"
     assert "Vector space" in res["response_text"]
+
+
+def test_router_resolves_selected_course_references_across_queries_even_if_llm_leaves_courses_empty(monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from backend import conversational_router
+    from backend.api import app
+    from backend.app.conversational.parser_contract import (
+        CanonicalParsingResult,
+        INTENT_COURSE_COMPATIBILITY,
+        INTENT_INFORMATIONAL_RAG,
+    )
+    from backend.course_descriptions.models import SCHEMA_VERSION
+    from backend.session_evidence import attach_provenance
+    from backend.syllabi.models import PARSER_VERSION, stable_syllabus_id, syllabus_content_hash
+
+    monkeypatch.setenv("SESSION_EVIDENCE_SIGNING_KEY", "offline-selected-course-resolution-key")
+    monkeypatch.setenv("RAG_GENERATION_MODE", "fallback")
+
+    doc_id = "lmsapps-202701115386"
+    sections = [{"heading": "Course Description", "text": "Vector space, multiple integrals, Green, Stokes and Gauss.", "locator": "heading:Course Description"}]
+    record = {
+        "record_id": stable_syllabus_id("MAC2313", "202701", "002", doc_id),
+        "record_version": 1,
+        "record_category": "syllabus",
+        "course_code": "MAC2313",
+        "course_scope": {"course_code": "MAC2313"},
+        "term_scope": {"term_id": "202701", "term_name": "Spring 2027"},
+        "section_scope": {"section": "002"},
+        "title": "MAC 2313 002 Calculus-Analytic Geometry 3",
+        "document_version": None,
+        "instructor": None,
+        "document_text": "Course Description\nVector space, multiple integrals, Green, Stokes and Gauss.",
+        "exact_source_text": "Course Description\nVector space, multiple integrals, Green, Stokes and Gauss.",
+        "academic_sections": sections,
+        "source": {
+            "source_id": doc_id,
+            "title": "MAC 2313 002 Calculus-Analytic Geometry 3",
+            "publisher": "Florida Atlantic University / Simple Syllabus",
+            "url": "https://lmsapps.fau.edu/syllabus/syllabussearch/pdf/202701115386",
+            "locator": {"document_id": doc_id, "section_locators": ["heading:Course Description"]},
+        },
+        "fetched_at": "2026-12-07T10:00:00Z",
+        "published_at": None,
+        "updated_at": None,
+        "observed_access": "anonymous_full_document",
+        "collection_method": "offline_parse_of_permitted_rendered_html",
+        "raw_evidence_ref": "fixture",
+        "raw_sha256": "0" * 64,
+        "content_sha256": "",
+        "parser_version": PARSER_VERSION,
+        "schema_version": SCHEMA_VERSION,
+        "unknowns": {"published_at": "Not explicitly stated", "updated_at": "Not explicitly stated"},
+        "limitations": ["Fixture"],
+    }
+    record["content_sha256"] = syllabus_content_hash(record)
+    signed = attach_provenance(record)
+
+    selected = [
+        {"course": "CDA 4240C", "section": "001", "crn": "18273", "term": 202701, "title": "Computer Design"},
+        {"course": "MAC 2313", "section": "002", "crn": "15386", "term": 202701, "title": "Calculus-Analytic Geometry 3"},
+    ]
+
+    # Even if the LLM returns empty course_codes, partial references ('mac', 'calc', '2313') resolve uniquely.
+    monkeypatch.setattr(conversational_router, "parse_query", lambda message, context=None: CanonicalParsingResult(
+        raw_message=message, intent=INTENT_INFORMATIONAL_RAG, course_codes=[], parser_source="llm",
+    ))
+    client = TestClient(app)
+    for query in ("What topics are covered in mac?", "What topics are covered in calc?", "What topics are covered in 2313?"):
+        res = client.post("/conversation", json={
+            "message": query, "selected_sections": selected, "session_evidence": [signed],
+        }).json()
+        assert res["status"] == "grounded_answer", (query, res)
+        assert res["source_scope"]["course_code"] == "MAC2313"
+        assert "Vector space" in res["response_text"]
+
+    # Ambiguous prefix shared by two selected CDA courses still clarifies.
+    ambig = client.post("/conversation", json={
+        "message": "What topics are covered in cda?",
+        "selected_sections": [
+            {"course": "CDA 4240C", "section": "001", "crn": "18273", "term": 202701},
+            {"course": "CDA 4102", "section": "001", "crn": "18274", "term": 202701},
+        ],
+    }).json()
+    assert ambig["status"] == "clarification"
+
+    # Compatibility query using partial names ('mac and cda') resolves both selected courses.
+    monkeypatch.setattr(conversational_router, "parse_query", lambda message, context=None: CanonicalParsingResult(
+        raw_message=message, intent=INTENT_COURSE_COMPATIBILITY, course_codes=[],
+        parser_source="llm", needs_clarification=True, missing_fields=["course_codes"],
+    ))
+    compat = client.post("/conversation", json={
+        "message": "Can I take mac and cda together?",
+        "selected_sections": selected,
+        "student_id": "Z24567901", "work_hours": 10, "recent_difficulty": 2, "satisfied_with_performance": "yes",
+    }).json()
+    assert compat["status"] == "engine_executed", compat
+    assert set(compat["extracted_courses"]) == {"MAC2313", "CDA4240C"}

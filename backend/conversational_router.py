@@ -384,14 +384,83 @@ _SYLLABUS_TYPO_PATTERN = re.compile(
 )
 
 
-def _resolved_message_courses(message: str, extracted_courses: list[str], parser_source: str) -> list[str]:
-    courses = extract_course_codes(message)
+_COMMON_THREE_LETTER_WORDS = frozenset({
+    "add", "all", "and", "any", "are", "ask", "but", "can", "day", "did", "end",
+    "for", "get", "got", "had", "has", "her", "him", "his", "how", "its", "let",
+    "may", "new", "not", "off", "old", "one", "our", "out", "own", "per", "put",
+    "run", "say", "see", "set", "she", "the", "too", "try", "two", "use", "via",
+    "was", "way", "who", "why", "you",
+})
+_TITLE_STOPWORDS = frozenset({
+    "and", "class", "course", "for", "from", "intro", "introduction", "that",
+    "the", "this", "with",
+})
+
+
+def _match_selected_courses_in_message(message: str, attached: list[Any] | None) -> list[str]:
+    """Match partial course references (subject prefix, number, or title) to selected courses."""
+    if not attached:
+        return []
+    msg_tokens = re.findall(r"[a-z0-9]+", (message or "").casefold())
+    if not msg_tokens:
+        return []
+    token_set = set(msg_tokens)
+    selected: dict[str, set[str]] = {}
+    for item in attached:
+        if not isinstance(item, dict):
+            continue
+        raw_course = item.get("course") or item.get("COURSE") or item.get("course_code")
+        if not raw_course:
+            continue
+        code = normalize_course_code(str(raw_course))
+        if not re.fullmatch(r"[A-Z]{3}[0-9]{4}[A-Z]?", code):
+            continue
+        title = str(item.get("title") or item.get("TITLE") or "")
+        title_words = {
+            word for word in re.findall(r"[a-z0-9]+", title.casefold())
+            if len(word) >= 3 and word not in _TITLE_STOPWORDS
+        }
+        selected.setdefault(code, set()).update(title_words)
+
+    matched: list[str] = []
+    for code, title_words in selected.items():
+        m = re.fullmatch(r"([A-Z]{3})(\d{4})([A-Z]?)", code)
+        if not m:
+            continue
+        dept = m.group(1).casefold()
+        num = m.group(2)
+        num_suffix = (m.group(2) + m.group(3)).casefold()
+        if dept in token_set and dept not in _COMMON_THREE_LETTER_WORDS:
+            matched.append(code)
+            continue
+        if num in token_set or num_suffix in token_set:
+            matched.append(code)
+            continue
+        if any(
+            (len(tok) >= 4 and tok not in _TITLE_STOPWORDS and any(tw.startswith(tok) for tw in title_words))
+            or (len(tok) >= 3 and tok in title_words)
+            for tok in msg_tokens
+        ):
+            matched.append(code)
+    return matched
+
+
+def _resolved_message_courses(
+    message: str,
+    extracted_courses: list[str],
+    parser_source: str,
+    attached: list[Any] | None = None,
+) -> list[str]:
+    explicit = extract_course_codes(message)
+    selected_matches = _match_selected_courses_in_message(message, attached)
+    grounded = list(dict.fromkeys([*explicit, *selected_matches]))
     if parser_source == "llm" and extracted_courses:
-        courses = list(dict.fromkeys([
-            *courses,
-            *(normalize_course_code(str(course)) for course in extracted_courses if course),
-        ]))
-    return courses
+        allowed = set(grounded)
+        for course in extracted_courses:
+            norm = normalize_course_code(str(course))
+            if norm and norm in allowed and norm not in grounded:
+                grounded.append(norm)
+    return grounded
 
 
 def _handle_conversation(req: ConversationRequest):
@@ -485,8 +554,8 @@ def _handle_conversation(req: ConversationRequest):
                 )
         progress("source_cache")
         valid_records, evidence_errors = validate_session_records(req.session_evidence)
-        named_courses = _resolved_message_courses(message, extracted_courses, parser_source)
         attached = req.selected_sections or req.sections or []
+        named_courses = _resolved_message_courses(message, extracted_courses, parser_source, attached)
         selected_context = _selected_source_context(attached, named_courses, req.term)
         refers_to_prior = bool(re.search(r"\b(?:same|that)\s+(?:class|course|section|syllabus|grading scale)\b", message, re.I))
         ambiguous_selection = not named_courses and bool(attached) and not selected_context
@@ -757,7 +826,9 @@ def _handle_conversation(req: ConversationRequest):
     # 3. Allow structured context to fill missing message details (do not require text to repeat valid context)
     intent = policy_resp.get("intent")
     if intent == COURSE_COMPATIBILITY and len(req.selected_sections or req.sections or []) > 1:
-        named_courses = _resolved_message_courses(message, extracted_courses, parser_source)
+        named_courses = _resolved_message_courses(
+            message, extracted_courses, parser_source, req.selected_sections or req.sections,
+        )
         if len(named_courses) < 2:
             return _build_response(
                 status="clarification", raw_message=message, disposition="clarify",
@@ -767,6 +838,9 @@ def _handle_conversation(req: ConversationRequest):
                 extracted_courses=named_courses, safe_to_route=False, engine_executed=False,
             )
         extracted_courses = named_courses
+        if disposition == DISPOSITION_CLARIFY:
+            disposition = DISPOSITION_ROUTE_CORE
+            target_handler = HANDLER_COMPATIBILITY
     if disposition == DISPOSITION_CLARIFY:
         if intent == SCHEDULE_CONFLICT and req.sections and len(req.sections) >= 2:
             disposition = DISPOSITION_ROUTE_CORE
@@ -907,7 +981,7 @@ def _handle_conversation(req: ConversationRequest):
             intent = policy_resp.get("intent")
             if req.use_live_schedule:
                 if intent == SCHEDULE_CONFLICT and req.sections and len(req.sections) > 2:
-                    named = extract_course_codes(message)
+                    named = _resolved_message_courses(message, extracted_courses, parser_source, req.sections)
                     matched = [item for item in req.sections if isinstance(item, dict)
                                and normalize_course_code(str(item.get("course", ""))) in named]
                     if len(named) == len(matched) == 2 and len({
@@ -1240,7 +1314,15 @@ def _handle_conversation(req: ConversationRequest):
             if intent == ALTERNATIVE_SECTION:
                 target_sec_input = req.target_section
                 if not target_sec_input and req.sections:
-                    target_sec_input = req.sections[0]
+                    named_alt = _resolved_message_courses(message, extracted_courses, parser_source, req.sections)
+                    if len(named_alt) == 1:
+                        matched_alt = [
+                            item for item in req.sections
+                            if isinstance(item, dict) and normalize_course_code(str(item.get("course", ""))) == named_alt[0]
+                        ]
+                        target_sec_input = matched_alt[0] if len(matched_alt) == 1 else None
+                    if not target_sec_input:
+                        target_sec_input = req.sections[0]
                 if not target_sec_input and msg_pairs:
                     target_sec_input = msg_pairs[0]
                 if not target_sec_input and msg_crns:

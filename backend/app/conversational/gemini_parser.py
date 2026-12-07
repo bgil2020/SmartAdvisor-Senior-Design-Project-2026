@@ -75,7 +75,7 @@ CRITICAL OPERATIONAL RULES:
    - 'online_override_screening': Student asks about eligibility or criteria to take an online course section.
    - 'advisor_escalation': Student asks for official university actions such as approving an override, waiving prerequisites, official registration, or graduation approval.
    - 'future_rag_candidate': Informational questions about academic policies, catalog descriptions, or syllabus contents.
-     A question such as "How much is the final worth?", "Do I need to buy a book?", or "What happens if I miss class?" is informational even when the course is implicit. The backend resolves the selected offering or asks which one to use. For implicit references, classify the intent and leave course and section identifiers empty. Clarify questions with no discernible intent.
+     A question such as "How much is the final worth?", "Do I need to buy a book?", or "What happens if I miss class?" is informational even when the course is implicit. The backend resolves the selected offering or asks which one to use. For purely implicit references (where no course code, subject prefix, course number, or title is named), classify the intent and leave course and section identifiers empty. Whenever the student refers to a planner-selected course by partial name, subject prefix (such as "mac" for MAC2313), number, or title keyword, put the matching selected course code in course_codes. Clarify questions with no discernible intent.
    - 'clarification': The request is too vague, ambiguous, or lacks enough information to determine intent.
    - 'unsupported_scope': Topics completely outside academic advising and course scheduling.
 4. Interpret misspelled ordinary words by their meaning. Never correct or invent a course code,
@@ -110,7 +110,7 @@ class GeminiIntentSchema(BaseModel):
     ] = Field(description="The primary user intent category.")
     course_codes: List[str] = Field(
         default_factory=list,
-        description="Course codes mentioned in query (e.g. 'COP 3530', 'MAC 2312', 'COP 3530C')."
+        description="Course codes mentioned in query or matched from planner selection (e.g. 'COP 3530', 'MAC 2312', 'COP 3530C')."
     )
     section_identifiers: List[str] = Field(
         default_factory=list,
