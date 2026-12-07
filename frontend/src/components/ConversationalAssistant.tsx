@@ -4,7 +4,7 @@ import { createConversation, deleteConversation, listConversationHistory, loadCo
 import { commonSelectedTerm, describeSelectedSections, formatTerm, normalizeTermInput, singleSelectedSourceContext, toConversationSections, type ConversationSectionContext } from '../utils/planningSelection';
 import { appendTranscriptEntry, isCurrentConversationEpoch } from '../utils/conversationState';
 import { historyFailureMessage, safeHistoryMetadata } from '../utils/conversationHistory';
-import { DEFAULT_CONVERSATION_REQUEST_TIMEOUT_MS, conversationProgressLabel, clarificationCourseLimit, draftWithClarifiedCourse, missingContextLabel, normalizeConversationRequestTimeoutMs, quickPromptsForSelection, responseDetailLabel, type InformationSourcesByCourse } from '../utils/conversationPresentation';
+import { DEFAULT_CONVERSATION_REQUEST_TIMEOUT_MS, advanceConversationProgress, conversationProgressLabel, clarificationCourseLimit, draftWithClarifiedCourse, missingContextLabel, normalizeConversationRequestTimeoutMs, quickPromptsForSelection, responseDetailLabel, type InformationSourcesByCourse } from '../utils/conversationPresentation';
 import { mergeSessionEvidence, type SessionEvidenceRecord, type SessionSourceContext } from '../utils/sessionEvidence';
 
 interface SyntheticProfile { student_id: string; name: string; major: string; work_hours: number; recent_difficulty: number; satisfied: 'yes' | 'mostly' | 'no'; recent_courses: string }
@@ -157,6 +157,7 @@ export const ConversationalAssistant: React.FC<Props> = ({
   const [transcript, setTranscript] = useState<TranscriptEntry[]>([]);
   const [loading, setLoading] = useState(false);
   const [pendingLabel, setPendingLabel] = useState('Waiting for the service…');
+  const [pendingProgress, setPendingProgress] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const historyQueue = useRef<Promise<string | null>>(Promise.resolve(null));
   const [historyOpen, setHistoryOpen] = useState(false);
@@ -335,7 +336,7 @@ export const ConversationalAssistant: React.FC<Props> = ({
     pendingRequest.current = controller;
     userReadOlderMessages.current = false;
     setTranscript((current) => appendTranscriptEntry(current, { id: ++entryId.current, role: 'user', text: trimmed, selectionSnapshot }));
-    setMessage(''); setPendingLabel('Waiting for the service…'); setLoading(true); setError(null);
+    setMessage(''); setPendingLabel('Waiting for the service…'); setPendingProgress(0); setLoading(true); setError(null);
     const recentCourses = recentCoursesInput.split(',').map((course) => course.trim()).filter(Boolean);
     const selectedTerm = commonSelectedTerm(selectionSnapshot);
     const manualTerm = normalizeTermInput(sourceTerm);
@@ -373,6 +374,7 @@ export const ConversationalAssistant: React.FC<Props> = ({
         if (!isCurrentConversationEpoch(requestEpoch, sessionEpoch.current) || controller.signal.aborted) return;
         const label = conversationProgressLabel(progress.stage);
         if (label) setPendingLabel(label);
+        setPendingProgress((current) => advanceConversationProgress(current, progress.stage));
         if (import.meta.env.DEV) console.debug('[SmartAdvisor] conversation', progress.request_id, progress.stage, progress.outcome, progress.elapsed_ms);
       }).finally(() => window.clearTimeout(timeout));
       if (!isCurrentConversationEpoch(requestEpoch, sessionEpoch.current)) return;
@@ -547,8 +549,14 @@ export const ConversationalAssistant: React.FC<Props> = ({
           }} /> : <><p>{entry.text}</p><small>Selection at send time: {describeSelectedSections(entry.selectionSnapshot ?? [])}</small></>}
         </article>)}
         {loading && <div className="chat-pending" role="status" aria-live="polite">
-          <div className="pending-progress-track" aria-hidden="true"><span /></div>
-          <div className="pending-message"><span className="pending-dots" aria-hidden="true"><i /><i /><i /></span>{pendingLabel}</div>
+          <div className="pending-message">{pendingLabel}</div>
+          <div className="pending-skeleton" aria-hidden="true">
+            {[100, 83, 62].map((lineWidth) => (
+              <div className="pending-skeleton-line" key={lineWidth} style={{ width: `${lineWidth}%` }}>
+                <span style={{ width: `${Math.min(100, pendingProgress / lineWidth * 100)}%` }} />
+              </div>
+            ))}
+          </div>
         </div>}
       </div>
       {error && <div className="conversation-error" role="alert">{error}</div>}

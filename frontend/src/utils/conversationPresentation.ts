@@ -111,3 +111,26 @@ export function conversationProgressLabel(stage: string): string | undefined {
     case 'excerpt_fallback': return 'Preparing cited source excerpts…';
   }
 }
+
+const conversationMilestones: Record<string, number> = {
+  routing: 8,
+  intent_parser: 16,
+  source_cache: 22,
+  source_queue: 28,
+  banner_syllabus: 38,
+  library_search: 38,
+  syllabus_fetch: 53,
+  catalog_fetch: 53,
+  source_validation: 69,
+  saved_source: 73,
+  source_result: 75,
+  retrieval: 80,
+  generation: 88,
+  excerpt_fallback: 92,
+  answer_validation: 96,
+  complete: 100,
+};
+
+export function advanceConversationProgress(previous: number, stage: string): number {
+  return Math.max(previous, conversationMilestones[stage] ?? 0);
+}

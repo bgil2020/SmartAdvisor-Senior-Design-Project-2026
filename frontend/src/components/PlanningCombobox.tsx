@@ -2,6 +2,7 @@ import { useId, useState } from 'react';
 
 export interface PlanningOption {
   value: string;
+  label?: string;
   detail?: string;
 }
 
@@ -18,18 +19,22 @@ interface Props {
   placeholder?: string;
   maxLength?: number;
   disabled?: boolean;
+  selectionOnly?: boolean;
 }
 
-export function PlanningCombobox({ label, value, options, onChange, onSelect, placeholder, maxLength, disabled }: Props) {
+export function PlanningCombobox({ label, value, options, onChange, onSelect, placeholder, maxLength, disabled, selectionOnly }: Props) {
   const id = useId();
   const [open, setOpen] = useState(false);
   const [browseAll, setBrowseAll] = useState(false);
   const [highlight, setHighlight] = useState(-1);
-  const visible = (browseAll ? options : options.filter((option) =>
+  const matching = selectionOnly || browseAll ? options : options.filter((option) =>
     matches(option.value, value) || (option.detail && matches(option.detail, value)),
-  )).slice(0, 40);
+  );
+  const visible = selectionOnly ? matching : matching.slice(0, 40);
   const active = open && !disabled ? visible[highlight] : undefined;
   const expanded = open && !disabled;
+  const selectedOption = selectionOnly ? options.find((option) => option.value === value) : undefined;
+  const displayValue = selectedOption?.label ?? value;
 
   function select(option: PlanningOption) {
     onChange(option.value);
@@ -45,16 +50,23 @@ export function PlanningCombobox({ label, value, options, onChange, onSelect, pl
           id={id}
           className="planning-control"
           role="combobox"
-          aria-autocomplete="list"
+          aria-autocomplete={selectionOnly ? 'none' : 'list'}
           aria-expanded={expanded}
           aria-controls={expanded ? `${id}-list` : undefined}
           aria-activedescendant={active ? `${id}-option-${highlight}` : undefined}
-          value={value}
+          value={displayValue}
           maxLength={maxLength}
           placeholder={placeholder}
           disabled={disabled}
+          readOnly={selectionOnly}
           autoComplete="off"
-          onFocus={() => { setOpen(true); setBrowseAll(false); setHighlight(-1); }}
+          onFocus={() => { setOpen(!selectionOnly); setBrowseAll(false); setHighlight(-1); }}
+          onClick={() => {
+            if (selectionOnly) {
+              setHighlight(-1);
+              setOpen(!expanded);
+            }
+          }}
           onBlur={() => setOpen(false)}
           onChange={(event) => {
             onChange(event.target.value);
@@ -67,15 +79,18 @@ export function PlanningCombobox({ label, value, options, onChange, onSelect, pl
             if (event.key === 'Escape' && expanded) {
               event.preventDefault();
               setOpen(false);
-            } else if (event.key === 'Enter' && active) {
+            } else if (event.key === 'Enter' || (selectionOnly && event.key === ' ')) {
+              if (!active && !selectionOnly) return;
               event.preventDefault();
-              select(active);
+              if (active) select(active);
+              else setOpen(!expanded);
             } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
               event.preventDefault();
               setOpen(true);
               const last = visible.length - 1;
-              const next = event.key === 'ArrowDown' ? Math.min(highlight + 1, last)
-                : highlight <= 0 ? last : highlight - 1;
+              const current = expanded ? highlight : -1;
+              const next = event.key === 'ArrowDown' ? Math.min(current + 1, last)
+                : current <= 0 ? last : current - 1;
               setHighlight(next);
               event.currentTarget.ownerDocument.getElementById(`${id}-option-${next}`)?.scrollIntoView({ block: 'nearest' });
             }
@@ -101,7 +116,7 @@ export function PlanningCombobox({ label, value, options, onChange, onSelect, pl
             {visible.map((option, index) => (
               <li key={option.value} id={`${id}-option-${index}`} role="option" aria-selected={index === highlight}
                 onMouseDown={(event) => event.preventDefault()} onClick={() => select(option)}>
-                <span>{option.value}</span>
+                <span>{option.label ?? option.value}</span>
                 {option.detail && <small>{option.detail}</small>}
               </li>
             ))}

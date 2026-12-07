@@ -3,7 +3,7 @@ import assert from 'node:assert';
 import type { ConversationRequest, ConversationResponse } from '../src/services/api';
 import { sendConversationMessage } from '../src/services/api.ts';
 import { mergeSessionEvidence, type SessionEvidenceRecord } from '../src/utils/sessionEvidence.ts';
-import { DEFAULT_CONVERSATION_REQUEST_TIMEOUT_MS, conversationProgressLabel, clarificationCourseLimit, draftWithClarifiedCourse, missingContextLabel, normalizeConversationRequestTimeoutMs, quickPromptsForSelection, responseDetailLabel } from '../src/utils/conversationPresentation.ts';
+import { DEFAULT_CONVERSATION_REQUEST_TIMEOUT_MS, advanceConversationProgress, conversationProgressLabel, clarificationCourseLimit, draftWithClarifiedCourse, missingContextLabel, normalizeConversationRequestTimeoutMs, quickPromptsForSelection, responseDetailLabel } from '../src/utils/conversationPresentation.ts';
 import { CHAT_RETENTION_DAYS, MAX_SAVED_CONVERSATIONS, MAX_SAVED_MESSAGE_CHARACTERS, MAX_SAVED_MESSAGES, conversationTitle, historyFailureMessage, safeHistoryMetadata } from '../src/utils/conversationHistory.ts';
 
 describe('Conversational Client Payload & State Handling', () => {
@@ -220,6 +220,16 @@ describe('Conversational Client Payload & State Handling', () => {
     assert.match(conversationProgressLabel('library_search') ?? '', /Searching the public syllabus library/);
     assert.match(conversationProgressLabel('excerpt_fallback') ?? '', /cited source excerpts/);
     assert.equal(conversationProgressLabel('complete'), undefined);
+  });
+
+  it('fills the skeleton from streamed stages without moving backwards on a repeated lookup', () => {
+    const stages = ['routing', 'source_queue', 'syllabus_fetch', 'source_cache', 'unknown', 'retrieval', 'complete'];
+    const steps = stages.map((_, index) => stages.slice(0, index + 1).reduce(advanceConversationProgress, 0));
+    assert.ok(steps[0] > 0 && steps[1] > steps[0] && steps[2] > steps[1]);
+    assert.equal(steps[3], steps[2]);
+    assert.equal(steps[4], steps[2]);
+    assert.ok(steps[5] > steps[4] && steps[5] < 100);
+    assert.equal(steps[6], 100);
   });
 
   it('stores only bounded display metadata for conversation history', () => {

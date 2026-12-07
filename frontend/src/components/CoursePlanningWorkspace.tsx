@@ -248,23 +248,15 @@ export function CoursePlanningWorkspace({
   </div>
 )}
 
-<label className="planning-label">
-  Semester
-  <select
-    value={selectedTerm}
-    onChange={(event) => onSelectSemester(event.target.value)}
-    disabled={semesters.length === 0}
-    className="planning-control"
-  >
-    <option value="">-- Select a Semester --</option>
-
-    {semesters.map((semester) => (
-      <option key={semester.code} value={semester.code}>
-        {semester.description}
-      </option>
-    ))}
-  </select>
-</label>
+        <PlanningCombobox
+          label="Semester"
+          value={selectedTerm}
+          options={semesters.map((semester) => ({ value: semester.code, label: semester.description }))}
+          onChange={onSelectSemester}
+          placeholder="Select a semester"
+          disabled={semesters.length === 0}
+          selectionOnly
+        />
 
         <form className="direct-course-search" onSubmit={(event) => {
           event.preventDefault();
