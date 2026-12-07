@@ -484,6 +484,11 @@ _FOLLOWUP_PHRASE = re.compile(
     r"|^\s*(?:and|now)\s+[a-z0-9]{2,10}[?!.]?\s*$",
     re.I,
 )
+_COURSE_SWITCH_FOLLOWUP = re.compile(
+    r"\s*(?:(?:(?:and|now)\s+)?(?:what\s+about|how\s+about|same\s+(?:for|with|as)|also\s+for)"
+    r"|and|now)\s+(?P<course>[a-z]{3}(?:[\s-]*\d{4}[a-z]?)?|\d{4}[a-z]?)[?!.]*\s*",
+    re.I,
+)
 
 
 def _history_courses(req: ConversationRequest) -> set[str]:
@@ -570,22 +575,9 @@ def _handle_conversation(req: ConversationRequest):
 
     effective_query = message
     llm_resolved = getattr(parsed_result, "resolved_query", None)
-    if parser_source == "llm" and llm_resolved:
-        effective_query = llm_resolved
-        if disposition == DISPOSITION_CLARIFY:
-            rewritten_policy = build_conversation_response(effective_query)
-            if rewritten_policy.get("disposition") != DISPOSITION_CLARIFY:
-                disposition = rewritten_policy.get("disposition")
-                target_handler = rewritten_policy.get("target_handler")
-                response_code = rewritten_policy.get("response_code", response_code)
-                response_text = rewritten_policy.get("response_text", response_text)
-                if rewritten_policy.get("entities", {}).get("course_codes"):
-                    extracted_courses = rewritten_policy["entities"]["course_codes"]
-    if (disposition == DISPOSITION_CLARIFY or effective_query == message) and _FOLLOWUP_PHRASE.match(message) and req.conversation_history:
-        attached_for_followup = req.selected_sections or req.sections or []
-        followup_courses = _resolved_message_courses(
-            message, extracted_courses, parser_source, attached_for_followup,
-        )
+    attached_for_followup = req.selected_sections or req.sections or []
+    prior_question = None
+    if _FOLLOWUP_PHRASE.match(message):
         prior_question = next(
             (
                 str(turn.get("text") or "").strip()
@@ -597,7 +589,39 @@ def _handle_conversation(req: ConversationRequest):
             ),
             None,
         )
-        if prior_question and followup_courses:
+
+    # A bare course switch inherits the topic and takes its course from the
+    # student's message, even if the model's rewrite retained the old course.
+    switch = _COURSE_SWITCH_FOLLOWUP.fullmatch(message)
+    if switch and prior_question:
+        targets = _resolved_message_courses(switch["course"], [], "deterministic", attached_for_followup)
+        if len(targets) == 1:
+            rewritten = _rewrite_followup_from_prior(prior_question, targets, attached_for_followup)
+            rewritten_policy = build_conversation_response(rewritten)
+            if rewritten_policy.get("disposition") == DISPOSITION_RAG:
+                effective_query = rewritten
+                disposition = DISPOSITION_RAG
+                target_handler = rewritten_policy["target_handler"]
+                response_code = rewritten_policy["response_code"]
+                response_text = rewritten_policy["response_text"]
+                extracted_courses = targets
+                llm_resolved = None
+    if effective_query == message and parser_source == "llm" and llm_resolved:
+        effective_query = llm_resolved
+        if disposition == DISPOSITION_CLARIFY:
+            rewritten_policy = build_conversation_response(effective_query)
+            if rewritten_policy.get("disposition") != DISPOSITION_CLARIFY:
+                disposition = rewritten_policy.get("disposition")
+                target_handler = rewritten_policy.get("target_handler")
+                response_code = rewritten_policy.get("response_code", response_code)
+                response_text = rewritten_policy.get("response_text", response_text)
+                if rewritten_policy.get("entities", {}).get("course_codes"):
+                    extracted_courses = rewritten_policy["entities"]["course_codes"]
+    if prior_question and (disposition == DISPOSITION_CLARIFY or effective_query == message):
+        followup_courses = _resolved_message_courses(
+            message, extracted_courses, parser_source, attached_for_followup,
+        )
+        if len(followup_courses) == 1:
             rewritten = _rewrite_followup_from_prior(prior_question, followup_courses, attached_for_followup)
             rewritten_policy = build_conversation_response(rewritten)
             if rewritten_policy.get("disposition") != DISPOSITION_CLARIFY:

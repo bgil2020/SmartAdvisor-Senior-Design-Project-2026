@@ -1210,8 +1210,15 @@ def test_followup_questions_work_via_llm_and_deterministic_fallback(monkeypatch)
     assert llm_no_rewrite["source_scope"]["course_code"] == "CAP4773"
     assert "classification, clustering" in llm_no_rewrite["response_text"]
 
-    # 1c) LLM sets intent="clarification"/is_uncertain=True alongside resolved_query -> still resolves follow-up!
-    for bad_resolved in ("What topics are covered in CAP4773?", "What about CAP4773?"):
+    # A course-only follow-up keeps the user's target even when the model
+    # omits the rewrite or produces a complete question about the prior course.
+    for bad_resolved in (
+        None,
+        "What topics are covered in CAP4773?",
+        "What about CAP4773?",
+        "What topics are covered in MAP3305?",
+        "Do MAP3305 and CAP4773 conflict?",
+    ):
         monkeypatch.setattr(conversational_router, "parse_query", lambda message, context=None, _rq=bad_resolved: CanonicalParsingResult(
             raw_message=message,
             intent="clarification",
@@ -1229,6 +1236,7 @@ def test_followup_questions_work_via_llm_and_deterministic_fallback(monkeypatch)
             "conversation_history": history,
         }).json()
         assert clarify_followup["status"] == "grounded_answer", (bad_resolved, clarify_followup)
+        assert clarify_followup["raw_message"] == "and what about cap?"
         assert clarify_followup["source_scope"]["course_code"] == "CAP4773"
         assert "classification, clustering" in clarify_followup["response_text"]
 
