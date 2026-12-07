@@ -158,7 +158,7 @@ describe('Conversational Client Payload & State Handling', () => {
     } satisfies ConversationResponse;
 
     assert.strictEqual(responseDetailLabel(response), 'Course details needed');
-    assert.deepStrictEqual(response.missing_context.map(missingContextLabel), ['term', 'section']);
+    assert.deepStrictEqual(response.missing_context.map(missingContextLabel), ['semester', 'section']);
   });
 
   it('builds suggestions from the actual planner selection', () => {

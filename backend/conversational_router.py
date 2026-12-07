@@ -193,7 +193,14 @@ def _selected_source_context(
         matches = list(candidates.values())
     else:
         return None
-    return matches[0] if len(matches) == 1 else None
+    if len(matches) <= 1:
+        return matches[0] if matches else None
+    terms = {match["term_id"] for match in matches}
+    return {
+        "course_code": matches[0]["course_code"],
+        "term_id": next(iter(terms)) if len(terms) == 1 else None,
+        "section": None,
+    }
 
 
 def _source_context_for_request(
@@ -207,7 +214,7 @@ def _source_context_for_request(
         return selected_context
     retained_course = normalize_course_code(str(session_context.get("course_code") or ""))
     selected_course = normalize_course_code(str(selected_context.get("course_code") or ""))
-    if retained_course and retained_course != selected_course:
+    if retained_course and (retained_course != selected_course or not selected_context.get("section")):
         return selected_context
     return {
         key: (session_context.get(key) or selected_context.get(key)) if not retained_course
@@ -351,6 +358,17 @@ def handle_conversation(req: ConversationRequest):
         return _handle_conversation(req)
 
 
+_SYLLABUS_QUERY_TYPOS = {
+    "syllbus": "syllabus", "sylabus": "syllabus", "syllabuss": "syllabus",
+    "garding": "grading", "graidng": "grading", "greades": "grades",
+    "topcis": "topics", "topcs": "topics", "covred": "covered",
+    "assigments": "assignments", "secton": "section",
+}
+_SYLLABUS_TYPO_PATTERN = re.compile(
+    r"\b(?:" + "|".join(_SYLLABUS_QUERY_TYPOS) + r")\b", re.IGNORECASE,
+)
+
+
 def _handle_conversation(req: ConversationRequest):
     """
     Evaluates student prompt using conversational parser (deterministic or hybrid Gemini)
@@ -358,7 +376,8 @@ def _handle_conversation(req: ConversationRequest):
     When intent is course compatibility or scheduling and full context is supplied,
     executes the authoritative core engines directly.
     """
-    message = req.message.strip()
+    raw_message = req.message.strip()
+    message = _SYLLABUS_TYPO_PATTERN.sub(lambda match: _SYLLABUS_QUERY_TYPOS[match[0].lower()], raw_message)
     if not message:
         raise HTTPException(status_code=400, detail="Message cannot be empty.")
 
@@ -381,6 +400,7 @@ def _handle_conversation(req: ConversationRequest):
     model_id = entities.get("model_id")
 
     def _build_response(**kwargs) -> ConversationResponse:
+        kwargs["raw_message"] = raw_message
         kwargs.setdefault("parser_source", parser_source)
         kwargs.setdefault("fallback_used", fallback_used)
         kwargs.setdefault("fallback_reason", fallback_reason)
@@ -452,6 +472,11 @@ def _handle_conversation(req: ConversationRequest):
             _source_context_for_request(req.session_context, selected_context),
         )
         if clarification or scope is None:
+            ambiguous_selection = not extracted_courses and len({
+                normalize_course_code(str(item.get("course", "")))
+                for item in (req.selected_sections or req.sections or [])
+                if isinstance(item, dict) and item.get("course")
+            }) > 1
             return _build_response(
                 status="clarification", raw_message=message, disposition="clarify",
                 target_handler=target_handler, response_code="SOURCE_SCOPE_AMBIGUOUS",
@@ -515,13 +540,16 @@ def _handle_conversation(req: ConversationRequest):
         }
         reference = None
         if not matches:
-            if source_category == "syllabus" and (not scope.get("term_id") or not scope.get("section")):
+            missing_scope = [name for name in ("term_id", "section") if not scope.get(name)]
+            if source_category == "syllabus" and missing_scope:
+                missing_labels = ["semester (for example, Fall 2026)" if name == "term_id" else "section number"
+                                  for name in missing_scope]
                 return _build_response(
                     status="clarification", raw_message=message, disposition="clarify", target_handler=target_handler,
                     response_code="SOURCE_SCOPE_INCOMPLETE",
-                    response_text="Please specify the term and section for the syllabus you want me to use.",
+                    response_text=f"For {scope['course_code']}, please tell me the {' and '.join(missing_labels)}.",
                     safe_to_route=False, engine_executed=False, extracted_courses=[scope["course_code"]],
-                    missing_context=[name for name in ("term_id", "section") if not scope.get(name)],
+                    missing_context=missing_scope,
                     source_scope=scope, explanation_limitations=evidence_errors,
                 )
             acquisition_enabled = (
@@ -553,6 +581,14 @@ def _handle_conversation(req: ConversationRequest):
                 }
                 if len(selected_crns) == 1:
                     crn = selected_crns.pop()
+                elif not automatic_syllabus and acquisition_enabled:
+                    return _build_response(
+                        status="clarification", raw_message=message, disposition="clarify", target_handler=target_handler,
+                        response_code="SOURCE_SCOPE_NEEDS_PLANNER_SECTION",
+                        response_text=f"Please add {scope['course_code']} section {scope['section']} from the requested semester to your planner so I can look up its exact syllabus.",
+                        safe_to_route=False, engine_executed=False, extracted_courses=[scope["course_code"]],
+                        missing_context=["crn"], source_scope=scope,
+                    )
             result = _acquire_source(
                 source_category, scope["course_code"], scope.get("term_id"), scope.get("section"),
                 **({"crn": crn} if crn else {}),

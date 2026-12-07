@@ -133,7 +133,7 @@ def test_syllabus_content_question_asks_for_missing_term_and_section(monkeypatch
     assert data["response_code"] == "SOURCE_SCOPE_INCOMPLETE"
     assert data["source_scope"] == {"course_code": "EGN3343", "term_id": None, "section": None}
     assert data["missing_context"] == ["term_id", "section"]
-    assert "term and section" in data["response_text"]
+    assert "semester" in data["response_text"] and "section number" in data["response_text"]
 
 
 def test_selected_section_supplies_exact_syllabus_scope(monkeypatch):
@@ -414,3 +414,54 @@ def test_multiple_selected_sections_do_not_guess_an_implicit_course(monkeypatch)
     data = response.json()
     assert data["status"] == "clarification"
     assert data["response_code"] == "SOURCE_SCOPE_AMBIGUOUS"
+
+
+def test_typo_in_syllabus_question_uses_single_selection(monkeypatch):
+    monkeypatch.setenv("CONVERSATIONAL_PARSER_MODE", "deterministic")
+    monkeypatch.setenv("SYLLABUS_ACQUISITION_ENABLED", "false")
+    monkeypatch.setenv("SESSION_EVIDENCE_SIGNING_KEY", "offline-test-signing-key-with-sufficient-length")
+    message = "Whats the garding in this sylabus?"
+    response = client.post("/conversation", json={"message": message, "selected_sections": [
+        {"course": "CDA4240C", "term": "202608", "section": "001", "crn": "19067"},
+    ]}).json()
+    assert response["raw_message"] == message
+    assert response["source_scope"] == {"course_code": "CDA4240C", "term_id": "202608", "section": "001"}
+    assert response["missing_context"] == []
+
+
+def test_two_selected_sections_of_same_course_ask_only_for_section(monkeypatch):
+    monkeypatch.setenv("CONVERSATIONAL_PARSER_MODE", "deterministic")
+    response = client.post("/conversation", json={
+        "message": "Whats the garding in the sylabus?",
+        "selected_sections": [
+            {"course": "MAP3305", "term": "202608", "section": "003"},
+            {"course": "MAP3305", "term": "202608", "section": "004"},
+        ],
+        "session_context": {"course_code": "MAP3305", "term_id": "202608", "section": "003"},
+    }).json()
+    assert response["response_code"] == "SOURCE_SCOPE_INCOMPLETE"
+    assert response["missing_context"] == ["section"]
+    assert response["source_scope"]["term_id"] == "202608"
+
+
+def test_named_course_does_not_inherit_other_courses_section(monkeypatch):
+    monkeypatch.setenv("CONVERSATIONAL_PARSER_MODE", "deterministic")
+    response = client.post("/conversation", json={
+        "message": "Whats the garding for MAP 3305 in Fall 2026?",
+        "session_context": {"course_code": "CDA4240C", "term_id": "202608", "section": "001"},
+    }).json()
+    assert response["response_code"] == "SOURCE_SCOPE_INCOMPLETE"
+    assert response["missing_context"] == ["section"]
+    assert response["source_scope"] == {"course_code": "MAP3305", "term_id": "202608", "section": None}
+
+
+def test_full_typed_scope_reaches_mapped_syllabus_without_clarification(monkeypatch):
+    monkeypatch.setenv("CONVERSATIONAL_PARSER_MODE", "deterministic")
+    monkeypatch.setenv("SYLLABUS_ACQUISITION_ENABLED", "false")
+    monkeypatch.setenv("SESSION_EVIDENCE_SIGNING_KEY", "offline-test-signing-key-with-sufficient-length")
+    response = client.post("/conversation", json={
+        "message": "Whats the garding in the sylabus for MAP3305, Fall 2026, secton 3?",
+    }).json()
+    assert response["status"] != "clarification"
+    assert response["source_scope"] == {"course_code": "MAP3305", "term_id": "202608", "section": "003"}
+    assert response["missing_context"] == []

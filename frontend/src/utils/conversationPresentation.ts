@@ -26,7 +26,7 @@ export function responseDetailLabel(response: ConversationResponse): string {
 }
 
 export function missingContextLabel(value: string): string {
-  return ({ course_code: 'course', term_id: 'term', section: 'section' } as Record<string, string>)[value] ?? value.replaceAll('_', ' ');
+  return ({ course_code: 'course', term_id: 'semester', section: 'section', crn: 'planner section' } as Record<string, string>)[value] ?? value.replaceAll('_', ' ');
 }
 
 function selectedCourses(sections: ConversationSectionContext[]): string[] {
