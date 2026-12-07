@@ -20,6 +20,7 @@ from backend.rag.grade_relationships import requested_letter_grade
 from backend.rag.service import answer_information_records
 from backend.course_descriptions.runtime import acquire_exact_course_description, _mapping as catalog_mapping
 from backend.syllabi.runtime import acquire_exact_syllabus, _mapping as syllabus_mapping
+from backend.logging_config import get_api_logger
 from backend.conversation_progress import progress, progress_sink
 from backend.source_cache import cached_source, foreground_active, foreground_source_priority, prefetch_enabled, prefetch_slot
 
@@ -272,7 +273,10 @@ async def stream_conversation(req: ConversationRequest):
         def emit(stage, outcome, now):
             event = {"type": "progress", "request_id": request_id, "stage": stage,
                      "outcome": outcome, "elapsed_ms": round((now - started) * 1000)}
-            logger.info("Conversation %s %s %s %dms", request_id, stage, outcome, event["elapsed_ms"])
+            get_api_logger().info("Conversation progress", extra={
+                "event": "conversation_progress", "method": "POST", "endpoint": "/conversation/stream",
+                "request_id": request_id, "stage": stage, "outcome": outcome, "elapsed_ms": event["elapsed_ms"],
+            })
             loop.call_soon_threadsafe(events.put_nowait, event)
 
         token = progress_sink.set(emit)
