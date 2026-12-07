@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { getSubjects, type SectionSearchFilters } from '../services/api';
 import type {
   RawCourseRecord,
@@ -89,7 +89,7 @@ export function CoursePlanningWorkspace({
 }: Props) {
   const [subjectSearch, setSubjectSearch] = useState('');
   const [subjects, setSubjects] = useState<SubjectRecord[]>([]);
-  const [subjectCode, setSubjectCode] = useState('');
+  const filterId = useId();
   const [courseNumber, setCourseNumber] = useState('');
   const [campus, setCampus] = useState('');
   const [instructor, setInstructor] = useState('');
@@ -105,7 +105,6 @@ export function CoursePlanningWorkspace({
     setPreviousTerm(selectedTerm);
     setSubjectSearch('');
     setSubjects([]);
-    setSubjectCode('');
     setCourseNumber('');
     setCampus('');
     setInstructor('');
@@ -127,12 +126,11 @@ export function CoursePlanningWorkspace({
     setLoadingSubjects(true);
     setSubjectError(null);
     setSubjects([]);
-    setSubjectCode('');
     try {
       const result = await getSubjects(selectedTerm, search);
       if (requestId !== subjectRequestId.current) return;
       setSubjects(result.subjects);
-      if (result.subjects.length === 1) setSubjectCode(result.subjects[0].code);
+      if (result.subjects.length === 1) setSubjectSearch(result.subjects[0].code);
       if (result.subjects.length === 0) setSubjectError('No matching subjects found. Try another search.');
     } catch (error) {
       if (requestId === subjectRequestId.current) {
@@ -143,14 +141,31 @@ export function CoursePlanningWorkspace({
     }
   }
 
-  const subject = subjectCode || subjectSearch.trim().toUpperCase();
+  const subject = subjectSearch.trim().toUpperCase();
+  const knownSections = [...availableSections, ...selectedSections];
+  const uniqueOptions = (items: (string | null | undefined)[]) =>
+    [...new Set(items.map((item) => item?.trim()).filter((item): item is string => Boolean(item)))].sort();
+  const subjectsByCode = new Map<string, string>();
+  const courseNumbers: string[] = [];
+  for (const course of courses) {
+    const code = course.COURSE.replace(/\s+/g, '').toUpperCase();
+    subjectsByCode.set(code.slice(0, 3), code.slice(0, 3));
+    if (code.startsWith(subject)) courseNumbers.push(code.slice(3));
+  }
+  for (const item of subjects) subjectsByCode.set(item.code, item.description);
+  const filterOptions = {
+    course: uniqueOptions(courseNumbers),
+    campus: uniqueOptions([...courses.map((item) => item.CAMPUS), ...knownSections.map((item) => item.CAMPUS)]),
+    instructor: uniqueOptions(knownSections.flatMap((item) => item.INSTRUCTOR?.split(';') ?? [])),
+    keyword: uniqueOptions([...courses.map((item) => item.TITLE), ...knownSections.map((item) => item.TITLE)]),
+    modality: uniqueOptions(['In-Person', 'Online', 'Hybrid', ...knownSections.map((item) => item.METHOD)]),
+  };
   const validCourseNumber = !courseNumber.trim() || /^[0-9]{4}[A-Z]?$/.test(courseNumber.trim());
 
   function clearSearch() {
     subjectRequestId.current += 1;
     setSubjectSearch('');
     setSubjects([]);
-    setSubjectCode('');
     setCourseNumber('');
     setCampus('');
     setInstructor('');
@@ -221,51 +236,50 @@ export function CoursePlanningWorkspace({
           <div className="section-search-grid">
             <label className="planning-label">
               Subject
-              <input className="planning-control" value={subjectSearch} maxLength={50}
+              <input className="planning-control" value={subjectSearch} list={`${filterId}-subject`} maxLength={50}
                 placeholder="e.g. COP or Computer Science"
-                onChange={(event) => { setSubjectSearch(event.target.value); setSubjectCode(''); setSubjects([]); }} />
+                onChange={(event) => { subjectRequestId.current += 1; setLoadingSubjects(false); setSubjectSearch(event.target.value); }} />
             </label>
             <label className="planning-label">
               Course number
-              <input className="planning-control" value={courseNumber} maxLength={5}
+              <input className="planning-control" value={courseNumber} list={`${filterId}-course`} maxLength={5}
                 placeholder="e.g. 3530C" onChange={(event) => setCourseNumber(event.target.value.toUpperCase())} />
             </label>
             <label className="planning-label">
               Campus
-              <input className="planning-control" value={campus} maxLength={80}
+              <input className="planning-control" value={campus} list={`${filterId}-campus`} maxLength={80}
                 placeholder="e.g. Boca Raton" onChange={(event) => setCampus(event.target.value)} />
             </label>
             <label className="planning-label">
               Instructor
-              <input className="planning-control" value={instructor} maxLength={80}
+              <input className="planning-control" value={instructor} list={`${filterId}-instructor`} maxLength={80}
                 placeholder="Name" onChange={(event) => setInstructor(event.target.value)} />
             </label>
             <label className="planning-label">
               Title keywords
-              <input className="planning-control" value={keyword} maxLength={120}
+              <input className="planning-control" value={keyword} list={`${filterId}-keyword`} maxLength={120}
                 placeholder="e.g. data science" onChange={(event) => setKeyword(event.target.value)} />
             </label>
             <label className="planning-label">
               Delivery method
-              <select className="planning-control" value={modality} onChange={(event) => setModality(event.target.value)}>
-                <option value="">Any method</option><option>In-Person</option><option>Online</option><option>Hybrid</option>
-              </select>
+              <input className="planning-control" value={modality} list={`${filterId}-modality`}
+                maxLength={80} placeholder="Any method" onChange={(event) => setModality(event.target.value)} />
             </label>
           </div>
-          {subjects.length > 0 && (
-            <label className="planning-label">Matching subjects
-              <select className="planning-control" value={subjectCode} onChange={(event) => setSubjectCode(event.target.value)}>
-                <option value="">Choose a subject</option>
-                {subjects.map((item) => <option key={item.code} value={item.code}>{item.code} — {item.description}</option>)}
-              </select>
-            </label>
-          )}
+          <datalist id={`${filterId}-subject`}>
+            {[...subjectsByCode].map(([code, label]) => <option key={code} value={code} label={label} />)}
+          </datalist>
+          {Object.entries(filterOptions).map(([field, options]) => (
+            <datalist key={field} id={`${filterId}-${field}`}>
+              {options.map((option) => <option key={option} value={option} />)}
+            </datalist>
+          ))}
           {subjectError && <div className="planning-alert planning-alert-error" role="alert">{subjectError}</div>}
           <div className="section-search-actions">
             <label><input type="checkbox" checked={openOnly} onChange={(event) => setOpenOnly(event.target.checked)} /> Open sections only</label>
             <button type="button" onClick={searchSubjects}
               disabled={!selectedTerm || loadingSubjects || subjectSearch.trim().length < 2}>
-              {loadingSubjects ? 'Finding subjects…' : 'Find subject code'}
+              {loadingSubjects ? 'Finding subjects…' : 'Find more subjects'}
             </button>
             <button type="button" onClick={clearSearch}>Clear filters</button>
             <button className="section-search-primary" type="submit"
