@@ -4,7 +4,7 @@ import { createConversation, deleteConversation, listConversationHistory, loadCo
 import { commonSelectedTerm, describeSelectedSections, formatTerm, normalizeTermInput, singleSelectedSourceContext, toConversationSections, type ConversationSectionContext } from '../utils/planningSelection';
 import { appendTranscriptEntry, isCurrentConversationEpoch } from '../utils/conversationState';
 import { historyFailureMessage, safeHistoryMetadata } from '../utils/conversationHistory';
-import { DEFAULT_CONVERSATION_REQUEST_TIMEOUT_MS, advanceConversationProgressEvent, conversationProgressLabel, clarificationCourseLimit, draftWithClarifiedCourse, missingContextLabel, normalizeConversationRequestTimeoutMs, nudgeConversationProgress, quickPromptsForSelection, responseDetailLabel, type InformationSourcesByCourse } from '../utils/conversationPresentation';
+import { DEFAULT_CONVERSATION_REQUEST_TIMEOUT_MS, advanceConversationProgressEvent, conversationMilestoneForEvent, conversationProgressLabel, clarificationCourseLimit, draftWithClarifiedCourse, missingContextLabel, normalizeConversationRequestTimeoutMs, nudgeConversationProgress, quickPromptsForSelection, responseDetailLabel, type InformationSourcesByCourse } from '../utils/conversationPresentation';
 import { mergeSessionEvidence, type SessionEvidenceRecord, type SessionSourceContext } from '../utils/sessionEvidence';
 
 interface SyntheticProfile { student_id: string; name: string; major: string; work_hours: number; recent_difficulty: number; satisfied: 'yes' | 'mostly' | 'no'; recent_courses: string }
@@ -13,7 +13,7 @@ const SAMPLE_PROFILES: SyntheticProfile[] = [
   { student_id: 'Z24567891', name: 'Alan Turing', major: 'Computer Science', work_hours: 20, recent_difficulty: 3, satisfied: 'mostly', recent_courses: 'COP3530, COT4400' },
   { student_id: 'Z24567894', name: 'Grace Hopper', major: 'Computer Science', work_hours: 0, recent_difficulty: 2, satisfied: 'yes', recent_courses: 'CDA3201C, COP3530' },
 ];
-interface TranscriptEntry { id: number; role: 'user' | 'assistant'; text: string; response?: ConversationResponse; selectionSnapshot?: ConversationSectionContext[]; question?: string; failed?: boolean }
+interface TranscriptEntry { id: number; role: 'user' | 'assistant'; text: string; response?: ConversationResponse; selectionSnapshot?: ConversationSectionContext[]; question?: string; failed?: boolean; animateIn?: boolean }
 interface Props {
   defaultProfileId?: string; defaultWorkHours?: number; defaultDifficulty?: number;
   defaultSatisfaction?: 'yes' | 'mostly' | 'no'; defaultRecentCourses?: string;
@@ -78,10 +78,61 @@ function citedAnswerText(text: string, citations: ConversationResponse['citation
   }).trim();
 }
 
-function AssistantResponse({ entry, isLatest, onChooseCourse }: {
-  entry: TranscriptEntry; isLatest: boolean; onChooseCourse: (question: string, course: string, limit: number) => void;
+function prefersReducedMotion(): boolean {
+  return typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+    && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+}
+
+function useTypewriterText(
+  fullText: string,
+  enabled: boolean,
+  { minStepMs = 16, targetDurationMs = 550, onTick }: { minStepMs?: number; targetDurationMs?: number; onTick?: () => void } = {},
+): { text: string; typing: boolean } {
+  const [progress, setProgress] = useState<{ source: string; count: number }>({
+    source: fullText,
+    count: enabled && !prefersReducedMotion() ? 0 : fullText.length,
+  });
+  const onTickRef = useRef(onTick);
+  useEffect(() => { onTickRef.current = onTick; }, [onTick]);
+
+  useEffect(() => {
+    if (!enabled || !fullText || prefersReducedMotion()) return undefined;
+    const totalSteps = Math.max(1, Math.round(targetDurationMs / minStepMs));
+    const stepSize = Math.max(1, Math.ceil(fullText.length / totalSteps));
+    let current = 0;
+    const timer = window.setInterval(() => {
+      current = Math.min(fullText.length, current + stepSize);
+      setProgress({ source: fullText, count: current });
+      onTickRef.current?.();
+      if (current >= fullText.length) {
+        window.clearInterval(timer);
+      }
+    }, minStepMs);
+    return () => window.clearInterval(timer);
+  }, [fullText, enabled, minStepMs, targetDurationMs]);
+
+  const effectiveLen = !enabled || prefersReducedMotion()
+    ? fullText.length
+    : progress.source === fullText
+      ? progress.count
+      : 0;
+  return {
+    text: fullText.slice(0, effectiveLen),
+    typing: enabled && !prefersReducedMotion() && effectiveLen < fullText.length,
+  };
+}
+
+function AssistantResponse({ entry, isLatest, onChooseCourse, onTypeTick }: {
+  entry: TranscriptEntry; isLatest: boolean; onChooseCourse: (question: string, course: string, limit: number) => void; onTypeTick?: () => void;
 }) {
   const response = entry.response;
+  const rawAnswerText = response ? citedAnswerText(response.response_text, response.citations) : entry.text;
+  const shouldAnimate = Boolean(response && entry.animateIn && isLatest);
+  const { text: displayedAnswer, typing } = useTypewriterText(rawAnswerText, shouldAnimate, {
+    minStepMs: 16,
+    targetDurationMs: Math.min(1150, Math.max(380, rawAnswerText.length * 6)),
+    onTick: onTypeTick,
+  });
   if (!response) return <p>{entry.text}</p>;
   const grounded = response.status === 'grounded_answer';
   const selection = entry.selectionSnapshot ?? [];
@@ -95,12 +146,15 @@ function AssistantResponse({ entry, isLatest, onChooseCourse }: {
         <span className={`response-status response-${response.status}`}>{responseStatusLabel(response)}</span>
         {!grounded && <span>{responseDetailLabel(response)}</span>}
       </div>
-      <p className={grounded ? 'response-answer' : undefined}>{citedAnswerText(response.response_text, response.citations)}</p>
-      {usedSelectedSchedule && <div className="response-context"><strong>Selected schedule sent:</strong> {describeSelectedSections(selection)}</div>}
-      {!grounded && !usedSelectedSchedule && response.extracted_courses.length > 0 && <div className="response-context"><strong>Courses identified in the question:</strong> {response.extracted_courses.join(', ')}</div>}
-      {response.citations && response.citations.length > 0 && <SourceCitations citations={response.citations} />}
-      {choiceLimit > 0 && selection.length > 0 && (
-        <div className="response-context">
+      <p className={grounded ? 'response-answer' : undefined}>
+        {displayedAnswer}
+        {typing && <span className="typing-cursor" aria-hidden="true" />}
+      </p>
+      {!typing && usedSelectedSchedule && <div className="response-context response-reveal"><strong>Selected schedule sent:</strong> {describeSelectedSections(selection)}</div>}
+      {!typing && !grounded && !usedSelectedSchedule && response.extracted_courses.length > 0 && <div className="response-context response-reveal"><strong>Courses identified in the question:</strong> {response.extracted_courses.join(', ')}</div>}
+      {!typing && response.citations && response.citations.length > 0 && <div className="response-reveal"><SourceCitations citations={response.citations} /></div>}
+      {!typing && choiceLimit > 0 && selection.length > 0 && (
+        <div className="response-context response-reveal">
           <strong>Choose from your plan</strong>
           <div className="clarification-choices" aria-label="Selected course choices">
             {selection.map((item) => {
@@ -115,26 +169,26 @@ function AssistantResponse({ entry, isLatest, onChooseCourse }: {
           </div>
         </div>
       )}
-      {response.actionable_guidance && <div className="response-guidance"><strong>Guidance:</strong> {response.actionable_guidance}</div>}
-      {response.generation_fallback_used && <div className="response-fallback">A generated summary was unavailable, so the relevant validated source excerpts are shown directly.</div>}
-      {isLatest && ['SOURCE_SCOPE_AMBIGUOUS', 'SOURCE_SCOPE_INCOMPLETE', 'SOURCE_SCOPE_NEEDS_PLANNER_SECTION'].includes(response.response_code)
-        && <a className="chat-course-picker-link" href="#course-picker">Go to course picker</a>}
-      {response.missing_context.length > 0 && !response.response_code.startsWith('SOURCE_SCOPE_')
-        && <div className="response-missing"><strong>Missing information:</strong> {response.missing_context.map(missingContextLabel).join(', ')}</div>}
-      {response.engine_executed && response.engine_result && (
-        <div className="response-engine-result">
+      {!typing && response.actionable_guidance && <div className="response-guidance response-reveal"><strong>Guidance:</strong> {response.actionable_guidance}</div>}
+      {!typing && response.generation_fallback_used && <div className="response-fallback response-reveal">A generated summary was unavailable, so the relevant validated source excerpts are shown directly.</div>}
+      {!typing && isLatest && ['SOURCE_SCOPE_AMBIGUOUS', 'SOURCE_SCOPE_INCOMPLETE', 'SOURCE_SCOPE_NEEDS_PLANNER_SECTION'].includes(response.response_code)
+        && <a className="chat-course-picker-link response-reveal" href="#course-picker">Go to course picker</a>}
+      {!typing && response.missing_context.length > 0 && !response.response_code.startsWith('SOURCE_SCOPE_')
+        && <div className="response-missing response-reveal"><strong>Missing information:</strong> {response.missing_context.map(missingContextLabel).join(', ')}</div>}
+      {!typing && response.engine_executed && response.engine_result && (
+        <div className="response-engine-result response-reveal">
           {response.engine_result.assessment != null && <p><strong>Assessment:</strong> {String(response.engine_result.assessment)}</p>}
           {response.engine_result.conflict_summary != null && <p><strong>Conflict:</strong> {String(response.engine_result.conflict_summary)}</p>}
           {response.engine_result.schedule_status != null && <p><strong>Schedule status:</strong> {String(response.engine_result.schedule_status)}</p>}
           {Array.isArray(response.engine_result.recommendations) && response.engine_result.recommendations.length > 0 && <ul>{response.engine_result.recommendations.map((item, index) => <li key={index}>{String(item)}</li>)}</ul>}
         </div>
       )}
-      {grounded ? (
-        <details className="response-source-note">
+      {!typing && (grounded ? (
+        <details className="response-source-note response-reveal">
           <summary>About this answer</summary>
           <small className="response-disclaimer">{response.disclaimer}</small>
         </details>
-      ) : <small className="response-disclaimer">{response.disclaimer}</small>}
+      ) : <small className="response-disclaimer response-reveal">{response.disclaimer}</small>)}
     </div>
   );
 }
@@ -161,6 +215,7 @@ export const ConversationalAssistant: React.FC<Props> = ({
   const [pendingSubStep, setPendingSubStep] = useState(0);
   const [pendingProgress, setPendingProgress] = useState(0);
   const lastPendingLabel = useRef('');
+  const pendingMilestoneRef = useRef(0);
   const [error, setError] = useState<string | null>(null);
   const historyQueue = useRef<Promise<string | null>>(Promise.resolve(null));
   const [historyOpen, setHistoryOpen] = useState(false);
@@ -358,6 +413,7 @@ export const ConversationalAssistant: React.FC<Props> = ({
     userReadOlderMessages.current = false;
     setTranscript((current) => appendTranscriptEntry(current, { id: ++entryId.current, role: 'user', text: trimmed, selectionSnapshot }));
     lastPendingLabel.current = conversationProgressLabel('') ?? '';
+    pendingMilestoneRef.current = 0;
     setMessage(''); setPendingStage(''); setPendingOutcome(''); setPendingSubStep(0); setPendingProgress(6); setLoading(true); setError(null);
     const recentCourses = recentCoursesInput.split(',').map((course) => course.trim()).filter(Boolean);
     const selectedTerm = commonSelectedTerm(selectionSnapshot);
@@ -395,8 +451,10 @@ export const ConversationalAssistant: React.FC<Props> = ({
       const timeout = window.setTimeout(() => controller.abort('timeout'), requestTimeoutMs);
       const response = await sendConversationMessage(payload, controller.signal, (progress) => {
         if (!isCurrentConversationEpoch(requestEpoch, sessionEpoch.current) || controller.signal.aborted) return;
+        const eventMilestone = conversationMilestoneForEvent(progress.stage, progress.outcome);
         const nextLabel = conversationProgressLabel(progress.stage, progress.outcome);
-        if (nextLabel) {
+        if (nextLabel && eventMilestone >= pendingMilestoneRef.current) {
+          pendingMilestoneRef.current = eventMilestone;
           setPendingStage(progress.stage);
           setPendingOutcome(progress.outcome);
           if (nextLabel !== lastPendingLabel.current) {
@@ -411,7 +469,7 @@ export const ConversationalAssistant: React.FC<Props> = ({
       if (response.acquired_evidence?.length) setSessionEvidence((current) => mergeSessionEvidence(current, response.acquired_evidence ?? []));
       if (response.source_scope?.course_code) setSourceContext(response.source_scope);
       if (response.target_handler === 'online_override_eligibility_engine') onOverrideHandoff?.(response.extracted_courses[0]);
-      setTranscript((current) => appendTranscriptEntry(current, { id: ++entryId.current, role: 'assistant', text: response.response_text, response, selectionSnapshot, question: trimmed }));
+      setTranscript((current) => appendTranscriptEntry(current, { id: ++entryId.current, role: 'assistant', text: response.response_text, response, selectionSnapshot, question: trimmed, animateIn: true }));
       if (accountId) {
         historyQueue.current = historyQueue.current.then(async (id) => {
           if (!id) return id;
@@ -442,7 +500,20 @@ export const ConversationalAssistant: React.FC<Props> = ({
     sessionEpoch.current += 1; pendingRequest.current?.abort(); pendingRequest.current = null;
     historyQueue.current = Promise.resolve(null);
     lastPendingLabel.current = '';
+    pendingMilestoneRef.current = 0;
     setTranscript([]); setSessionEvidence([]); setSourceContext(null); setSourceTerm(''); setSourceSection(''); setPendingStage(''); setPendingOutcome(''); setPendingSubStep(0); setPendingProgress(0); setError(null); setLoading(false); setMessage('');
+  };
+
+  const pendingTargetText = loading ? (conversationProgressLabel(pendingStage, pendingOutcome, pendingSubStep) ?? 'Reviewing your question') : '';
+  const { text: typedPendingText, typing: typingPending } = useTypewriterText(pendingTargetText, loading, {
+    minStepMs: 18,
+    targetDurationMs: 420,
+  });
+  const scrollTranscriptIfFollowing = () => {
+    const container = transcriptRef.current;
+    if (container && !userReadOlderMessages.current) {
+      container.scrollTop = container.scrollHeight;
+    }
   };
 
   return (
@@ -574,34 +645,34 @@ export const ConversationalAssistant: React.FC<Props> = ({
       <div className="conversation-transcript" ref={transcriptRef} aria-live="polite" onScroll={(event) => { const element = event.currentTarget; userReadOlderMessages.current = element.scrollHeight - element.scrollTop - element.clientHeight > 80; }}>
         {transcript.length === 0 && <div className="conversation-empty"><strong>Start a planning conversation</strong><p>Select two sections, then ask “Do these classes conflict?” The validated scheduling engine will use their exact CRNs.</p></div>}
         {transcript.map((entry, index) => <article className={`chat-message chat-message-${entry.role} ${entry.failed ? 'chat-message-failed' : ''}`} key={entry.id}>
-          {entry.role === 'assistant' ? <AssistantResponse entry={entry} isLatest={index === transcript.length - 1} onChooseCourse={(question, course, limit) => {
+          {entry.role === 'assistant' ? <AssistantResponse entry={entry} isLatest={index === transcript.length - 1} onTypeTick={scrollTranscriptIfFollowing} onChooseCourse={(question, course, limit) => {
             setMessage((draft) => draftWithClarifiedCourse(question, draft, course, limit));
             formRef.current?.querySelector('textarea')?.focus();
           }} /> : <><p>{entry.text}</p><small>Selection at send time: {describeSelectedSections(entry.selectionSnapshot ?? [])}</small></>}
         </article>)}
-        {loading && (() => {
-          const pendingText = conversationProgressLabel(pendingStage, pendingOutcome, pendingSubStep) ?? 'Reviewing your question';
-          return (
-            <div className="chat-pending" role="status" aria-live="polite">
-              <div className="pending-message">
-                <span className="pending-label" key={pendingText}>{pendingText}</span>
-                <span className="pending-dots" aria-hidden="true"><i /><i /><i /></span>
-              </div>
-              <div className="pending-skeleton" aria-hidden="true">
-                {[100, 83, 62].map((lineWidth) => (
-                  <div className="pending-skeleton-line" key={lineWidth} style={{ width: `${lineWidth}%` }}>
-                    <span
-                      style={{
-                        width: `${Math.min(100, pendingProgress / lineWidth * 100)}%`,
-                        backgroundPosition: `${Math.min(100, pendingProgress)}% 50%`,
-                      }}
-                    />
-                  </div>
-                ))}
-              </div>
+        {loading && (
+          <div className="chat-pending" role="status" aria-live="polite">
+            <div className="pending-message">
+              <span className="pending-label">
+                {typedPendingText}
+                {typingPending && <span className="typing-cursor" aria-hidden="true" />}
+              </span>
+              <span className="pending-dots" aria-hidden="true"><i /><i /><i /></span>
             </div>
-          );
-        })()}
+            <div className="pending-skeleton" aria-hidden="true">
+              {[100, 83, 62].map((lineWidth) => (
+                <div className="pending-skeleton-line" key={lineWidth} style={{ width: `${lineWidth}%` }}>
+                  <span
+                    style={{
+                      width: `${Math.min(100, pendingProgress / lineWidth * 100)}%`,
+                      backgroundPosition: `${Math.min(100, pendingProgress)}% 50%`,
+                    }}
+                  />
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
       </div>
       {error && <div className="conversation-error" role="alert">{error}</div>}
       <div className="quick-prompts">{quickPrompts.map((prompt) => <button type="button" key={prompt} onClick={() => setMessage(prompt)}>{prompt}</button>)}{currentSelection.length === 1 && quickPrompts.length === 0 && <span className="quick-prompts-note">Source-based suggestions are unavailable for this course in the current deployment. Schedule questions remain available.</span>}</div>

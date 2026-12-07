@@ -3,7 +3,7 @@ import assert from 'node:assert';
 import type { ConversationRequest, ConversationResponse } from '../src/services/api';
 import { sendConversationMessage } from '../src/services/api.ts';
 import { mergeSessionEvidence, type SessionEvidenceRecord } from '../src/utils/sessionEvidence.ts';
-import { DEFAULT_CONVERSATION_REQUEST_TIMEOUT_MS, advanceConversationProgress, advanceConversationProgressEvent, conversationProgressLabel, clarificationCourseLimit, draftWithClarifiedCourse, missingContextLabel, normalizeConversationRequestTimeoutMs, nudgeConversationProgress, quickPromptsForSelection, responseDetailLabel } from '../src/utils/conversationPresentation.ts';
+import { DEFAULT_CONVERSATION_REQUEST_TIMEOUT_MS, advanceConversationProgress, advanceConversationProgressEvent, conversationMilestoneForEvent, conversationProgressLabel, clarificationCourseLimit, draftWithClarifiedCourse, missingContextLabel, normalizeConversationRequestTimeoutMs, nudgeConversationProgress, quickPromptsForSelection, responseDetailLabel } from '../src/utils/conversationPresentation.ts';
 import { CHAT_RETENTION_DAYS, MAX_SAVED_CONVERSATIONS, MAX_SAVED_MESSAGE_CHARACTERS, MAX_SAVED_MESSAGES, conversationTitle, historyFailureMessage, safeHistoryMetadata } from '../src/utils/conversationHistory.ts';
 
 describe('Conversational Client Payload & State Handling', () => {
@@ -227,13 +227,17 @@ describe('Conversational Client Payload & State Handling', () => {
   });
 
   it('cycles through progressive statements when loading a syllabus and advances across outcomes', () => {
-    const syllabusSteps = Array.from({ length: 10 }, (_, step) => conversationProgressLabel('syllabus_fetch', undefined, step));
-    assert.equal(new Set(syllabusSteps).size, 10);
+    const syllabusSteps = Array.from({ length: 7 }, (_, step) => conversationProgressLabel('syllabus_fetch', undefined, step));
+    assert.equal(new Set(syllabusSteps).size, 7);
     for (const label of syllabusSteps) assert.doesNotMatch(label ?? '', /\.\.\.|…/);
 
     const joinedQueueSteps = Array.from({ length: 10 }, (_, step) => conversationProgressLabel('source_queue', 'joined', step));
     assert.equal(new Set(joinedQueueSteps).size, 10);
     for (const label of joinedQueueSteps) assert.doesNotMatch(label ?? '', /\.\.\.|…/);
+
+    const preemptQueueSteps = Array.from({ length: 4 }, (_, step) => conversationProgressLabel('source_queue', 'waiting_for_other_syllabus', step));
+    assert.equal(new Set(preemptQueueSteps).size, 4);
+    assert.ok(conversationMilestoneForEvent('banner_syllabus', 'banner_public_handoff_selected') > conversationMilestoneForEvent('source_queue', 'started'));
 
     const discoveryEvents: Array<[string, string]> = [
       ['routing', 'started'],

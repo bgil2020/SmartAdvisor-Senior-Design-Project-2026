@@ -97,62 +97,51 @@ export function draftWithClarifiedCourse(question: string, draft: string, course
 const STAGE_LABELS: Record<string, readonly string[]> = {
   idle: [
     'Reviewing your question',
-    'Preparing your course request',
+    'Analyzing what you asked',
   ],
   routing: [
-    'Understanding your question',
-    'Matching your selected courses',
+    'Reading your question',
+    'Checking your selected courses',
   ],
   intent_parser: [
-    'Identifying what you need',
-    'Checking which course to look up',
+    'Identifying the course and topic',
+    'Mapping your question to your selected classes',
   ],
   source_cache: [
-    'Checking saved syllabus records',
+    'Checking if this syllabus is already cached',
   ],
   saved_source: [
-    'Found your saved syllabus',
+    'Found your cached syllabus',
   ],
   source_queue: [
-    'Starting your syllabus lookup',
-    'Checking for a saved copy of the syllabus',
+    'Preparing your section syllabus lookup',
+    'Setting up the syllabus browser',
     'Connecting to FAU syllabus records',
-    'Locating your course section',
-    'Opening the official syllabus',
-    'Waiting for the syllabus page to load',
-    'Reading syllabus sections',
-    'Preparing syllabus details for your question',
   ],
   banner_syllabus: [
-    'Looking up your exact section in FAU records',
-    'Confirming your course, term, and CRN',
-    'Retrieving the official syllabus link',
-    'Following the link to your section syllabus',
-    'Opening the syllabus document',
-    'Waiting for the syllabus page to render',
+    'Connecting to FAU Banner records',
+    'Matching your course, term, and CRN',
+    'Locating your section syllabus link',
   ],
   library_search: [
     'Searching the FAU syllabus library',
     'Scanning published course syllabi',
     'Matching your course and semester',
-    'Checking section availability',
+    'Confirming your exact section',
   ],
   syllabus_fetch: [
-    'Opening your section syllabus',
-    'Connecting to the syllabus document',
-    'Waiting for the full syllabus page to render',
-    'Loading course description and topics',
+    'Opening your section syllabus page',
+    'Waiting for the syllabus content to render',
+    'Loading course overview and objectives',
     'Loading grading scale and exam weights',
-    'Loading required texts and course policies',
-    'Scanning all syllabus headings',
-    'Verifying the course, semester, and section',
-    'Extracting readable syllabus sections',
-    'Finalizing syllabus content for your question',
+    'Loading required texts and class policies',
+    'Organizing the syllabus sections',
+    'Preparing the syllabus text for review',
   ],
   catalog_fetch: [
     'Opening the FAU course catalog',
     'Loading the official course description',
-    'Reading prerequisites and course overview',
+    'Reading prerequisites and course summary',
   ],
   source_validation: [
     'Verifying the syllabus matches your section',
@@ -161,16 +150,16 @@ const STAGE_LABELS: Record<string, readonly string[]> = {
     'Indexing syllabus sections for your question',
   ],
   retrieval: [
-    'Finding the most relevant syllabus sections',
-    'Matching key passages to your question',
+    'Selecting the most relevant syllabus sections',
+    'Matching passages to your question',
   ],
   generation: [
-    'Writing an answer from your syllabus',
-    'Summarizing the key syllabus details',
-    'Double-checking citations and formatting',
+    'Drafting an answer from your syllabus',
+    'Summarizing the key course details',
+    'Checking citations and formatting',
   ],
   answer_validation: [
-    'Verifying the answer against the syllabus',
+    'Verifying every detail against the syllabus',
   ],
   excerpt_fallback: [
     'Pulling direct highlights from your syllabus',
@@ -179,34 +168,40 @@ const STAGE_LABELS: Record<string, readonly string[]> = {
 
 function outcomeLabelGroup(stage: string, outcome?: string): readonly string[] | undefined {
   if (!outcome) return undefined;
-  if (stage === 'source_queue' && (outcome === 'joined' || outcome === 'waiting_for_other_syllabus')) {
+  if (stage === 'source_queue' && outcome === 'waiting_for_other_syllabus') {
     return [
-      'Finishing the syllabus load already in progress',
-      'Connecting to FAU syllabus records',
-      'Opening the official section syllabus',
-      'Waiting for the syllabus page to render',
-      'Loading course description and learning outcomes',
-      'Loading grading scale and evaluation details',
-      'Loading required texts and course policies',
-      'Reading through syllabus headings',
-      'Verifying your section and semester match',
-      'Preparing syllabus sections for your question',
+      'Prioritizing your course question',
+      'Wrapping up the previous background fetch',
+      'Freeing up the syllabus browser',
+      'Preparing to start your syllabus lookup',
+    ];
+  }
+  if (stage === 'source_queue' && outcome === 'joined') {
+    return [
+      'Connecting to the active syllabus fetch',
+      'Locating your section in FAU Banner',
+      'Following the official syllabus link',
+      'Opening the syllabus page',
+      'Waiting for syllabus content to render',
+      'Loading course overview and objectives',
+      'Loading grading and evaluation details',
+      'Checking required materials and policies',
+      'Verifying the syllabus matches your section',
+      'Preparing syllabus sections for your answer',
     ];
   }
   if (stage === 'banner_syllabus') {
     if (outcome === 'banner_exact_source_selected' || outcome === 'banner_public_handoff_selected') {
       return [
-        'Found your official section syllabus link',
-        'Opening your section syllabus',
-        'Waiting for the syllabus page to load',
+        'Found your section syllabus link',
+        'Handing off to open the syllabus',
       ];
     }
     if (outcome === 'resolving_selected_section') {
       return [
-        'Looking up your section in FAU Banner',
-        'Confirming your CRN and section match',
-        'Retrieving the official syllabus link',
-        'Connecting to the syllabus host',
+        'Connecting to FAU Banner records',
+        'Matching your course, term, and CRN',
+        'Locating your section syllabus link',
       ];
     }
   }
@@ -222,7 +217,7 @@ function outcomeLabelGroup(stage: string, outcome?: string): readonly string[] |
       return [
         'Opening the FAU syllabus library',
         'Waiting for library filters to load',
-        'Preparing the semester and course search',
+        'Preparing semester and course filters',
       ];
     }
     if (
@@ -262,7 +257,7 @@ function outcomeLabelGroup(stage: string, outcome?: string): readonly string[] |
     if (['hovering_exact_result_card', 'exact_result_link_found', 'course_result_links_found'].includes(outcome)) {
       return [
         'Found your matching section syllabus',
-        'Preparing to open the syllabus document',
+        'Handing off to open the syllabus',
       ];
     }
   }
@@ -361,6 +356,10 @@ function outcomeMilestone(stage: string, outcome?: string): number {
   return conversationMilestones[stage] ?? 0;
 }
 
+export function conversationMilestoneForEvent(stage: string, outcome?: string): number {
+  return outcomeMilestone(stage, outcome);
+}
+
 export function advanceConversationProgress(previous: number, stage: string): number {
   return Math.max(previous, conversationMilestones[stage] ?? 0);
 }
@@ -370,7 +369,7 @@ export function advanceConversationProgressEvent(previous: number, stage: string
 }
 
 export function nudgeConversationProgress(previous: number, stage: string, outcome?: string): number {
-  const joinedSyllabusWait = stage === 'source_queue' && (outcome === 'joined' || outcome === 'waiting_for_other_syllabus');
+  const joinedSyllabusWait = stage === 'source_queue' && outcome === 'joined';
   const ceiling = joinedSyllabusWait ? 70 : (stageCeilings[stage] ?? 95);
   if (previous >= ceiling) return previous;
   const step = joinedSyllabusWait ? 4 : 2;

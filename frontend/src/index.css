@@ -361,7 +361,18 @@ a.response-citation-title:focus-visible, .response-source-note summary:focus-vis
 .response-disclaimer { padding-top: .5rem; border-top: 1px solid #f1f5f9; color: #64748b; font-style: italic; }
 .chat-pending { width: min(92%, 30rem); overflow: hidden; color: #334155; background: #fff; border: 1px solid #dbe3ef; border-radius: 10px; box-shadow: 0 3px 12px rgba(15, 23, 42, .06); font-size: .75rem; }
 .pending-message { display: flex; align-items: center; gap: .55rem; padding: .7rem .8rem .55rem; font-weight: 650; }
-.pending-label { animation: pending-label-in .4s ease-out; }
+.pending-label { display: inline-flex; align-items: center; min-height: 1.15em; }
+.typing-cursor {
+  display: inline-block;
+  width: 2px;
+  height: .95em;
+  margin-left: 2px;
+  vertical-align: text-bottom;
+  border-radius: 1px;
+  background: #2563eb;
+  animation: typing-cursor-blink .8s steps(2, start) infinite;
+}
+.response-reveal { animation: response-fade-in .28s ease-out; }
 .pending-dots { display: inline-flex; align-items: center; gap: .22rem; flex: none; }
 .pending-dots i { width: .3rem; height: .3rem; border-radius: 50%; background: #2563eb; animation: pending-dot-bounce 1.3s ease-in-out infinite; }
 .pending-dots i:nth-child(2) { animation-delay: .15s; }
@@ -394,7 +405,8 @@ a.response-citation-title:focus-visible, .response-source-note summary:focus-vis
   background: linear-gradient(90deg, transparent 20%, rgb(255 255 255 / 50%) 50%, transparent 80%);
   animation: pending-shimmer 2.3s ease-in-out infinite;
 }
-@keyframes pending-label-in { from { opacity: .45; transform: translateY(2px); } to { opacity: 1; transform: translateY(0); } }
+@keyframes typing-cursor-blink { 0%, 100% { opacity: 1; } 50% { opacity: 0; } }
+@keyframes response-fade-in { from { opacity: 0; transform: translateY(3px); } to { opacity: 1; transform: translateY(0); } }
 @keyframes pending-track-shimmer { 0% { background-position: 100% 0; } 100% { background-position: -100% 0; } }
 @keyframes pending-shimmer { from { transform: translateX(-100%); } to { transform: translateX(100%); } }
 @keyframes pending-dot-bounce {
@@ -402,7 +414,8 @@ a.response-citation-title:focus-visible, .response-source-note summary:focus-vis
   30% { transform: translateY(-.22rem); opacity: 1; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .pending-label { animation: none; }
+  .typing-cursor { display: none; }
+  .response-reveal { animation: none; }
   .pending-skeleton-line { animation: none; }
   .pending-skeleton-line span { transition: none; }
   .pending-skeleton-line span::after { display: none; }
