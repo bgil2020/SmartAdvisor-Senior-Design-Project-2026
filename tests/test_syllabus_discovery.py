@@ -186,7 +186,8 @@ def test_unrelated_numbers_in_title_do_not_match_the_requested_section():
 
 @pytest.mark.parametrize("search_mode", ["filters", "fill", "keyboard", "hidden"])
 @pytest.mark.parametrize("hover_timeout", [False, True])
-def test_driver_waits_for_exact_result_after_unrelated_links(search_mode, hover_timeout):
+@pytest.mark.parametrize("term_click_timeout", [False, True])
+def test_driver_waits_for_exact_result_after_unrelated_links(search_mode, hover_timeout, term_click_timeout):
     from backend.syllabi.discovery import DiscoveryLimits, PlaywrightDiscoverySession
 
     class SyntheticPage:
@@ -219,6 +220,9 @@ def test_driver_waits_for_exact_result_after_unrelated_links(search_mode, hover_
             assert self.current != "Historic"
             self.selected.append(self.current)
             if self.current == "term":
+                if term_click_timeout:
+                    from playwright.sync_api import TimeoutError as BrowserTimeout
+                    raise BrowserTimeout("Term control did not receive the pointer click")
                 self.term_open = True
             elif self.current == "subject":
                 assert self.filters_open
@@ -229,6 +233,9 @@ def test_driver_waits_for_exact_result_after_unrelated_links(search_mode, hover_
                 assert self.current == "expanded_term" and not self.term_open
                 return
             if state == "visible":
+                if self.current in ("term", "expanded_term"):
+                    assert self.term_open == (self.current == "expanded_term")
+                    return
                 assert not self.term_open
                 assert self.current == ("subject" if self.filters_open else "filters")
                 return
@@ -287,6 +294,9 @@ def test_driver_waits_for_exact_result_after_unrelated_links(search_mode, hover_
                     page.current = name
                     page.wait_for(state=state, timeout=timeout)
 
+                def is_visible(self):
+                    return name == "expanded_term" and page.term_open
+
                 def click(self, **kwargs):
                     page.current = name
                     page.click(**kwargs)
@@ -297,6 +307,8 @@ def test_driver_waits_for_exact_result_after_unrelated_links(search_mode, hover_
                         page.selected.append(name)
                         page.filters_open = True
                     else:
+                        if name == "term":
+                            page.current = name
                         page.press(key, **kwargs)
 
             return Control()
@@ -314,7 +326,7 @@ def test_driver_waits_for_exact_result_after_unrelated_links(search_mode, hover_
 
                 return CardScope()
             if selector.startswith("app-term-selector-advanced"):
-                self.current = "expanded_term" if "aria-expanded" in selector else "term"
+                return self.filter_control("expanded_term" if "aria-expanded" in selector else "term")
             elif selector.startswith("app-subject-selector"):
                 return self.filter_control("subject")
             elif selector == "button.inline-filter-button:visible":
@@ -356,6 +368,10 @@ def test_driver_waits_for_exact_result_after_unrelated_links(search_mode, hover_
             return self.query
 
         def press(self, key, **kwargs):
+            if self.current == "term" and key == "Enter":
+                assert term_click_timeout
+                self.term_open = True
+                return
             if key == "Space":
                 assert self.current == "Historic"
                 self.pending_group = self.current

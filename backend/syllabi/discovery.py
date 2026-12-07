@@ -197,8 +197,26 @@ class PlaywrightDiscoverySession:
 
         page = self._page
         term_selector = 'app-term-selector-advanced mat-select[role="combobox"]'
+        term_control = page.locator(f'{term_selector}[aria-disabled="false"]:visible')
+        expanded_term = page.locator(f'{term_selector}[aria-expanded="true"]:visible')
+        progress("library_search", "waiting_for_enabled_term_control")
+        try:
+            term_control.wait_for(state="visible", timeout=min(8_000, self._remaining_ms()))
+        except BrowserTimeout:
+            self._check_library_access()
+            progress("library_search", "term_control_missing_or_disabled")
+            raise
         progress("library_search", "opening_term_dropdown")
-        page.locator(term_selector).click(timeout=self._remaining_ms())
+        try:
+            term_control.click(timeout=min(2_000, self._remaining_ms()))
+            expanded_term.wait_for(state="visible", timeout=min(1_000, self._remaining_ms()))
+        except BrowserTimeout:
+            self._check_library_access()
+            if not expanded_term.is_visible():
+                progress("library_search", "opening_term_dropdown_by_keyboard")
+                term_control.press("Enter", timeout=min(2_000, self._remaining_ms()))
+                expanded_term.wait_for(state="visible", timeout=min(2_000, self._remaining_ms()))
+        self._check_library_access()
         for group in ("Current", "Future", "Historic"):
             progress("library_search", f"term_group_{group.lower()}")
             fieldset = page.locator("fieldset:visible").filter(
