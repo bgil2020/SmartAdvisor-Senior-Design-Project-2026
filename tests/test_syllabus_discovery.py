@@ -184,7 +184,7 @@ def test_unrelated_numbers_in_title_do_not_match_the_requested_section():
     assert exact_syllabus_candidates(html, course_code="MAP3305", term_id="202608", section="003") == []
 
 
-@pytest.mark.parametrize("search_mode", ["filters", "fill", "keyboard", "hidden", "library_shell"])
+@pytest.mark.parametrize("search_mode", ["filters", "fill", "keyboard", "hidden", "library_shell", "term_hidden"])
 @pytest.mark.parametrize("hover_timeout", [False, True])
 @pytest.mark.parametrize("term_click_timeout", [False, True])
 def test_driver_waits_for_exact_result_after_unrelated_links(search_mode, hover_timeout, term_click_timeout):
@@ -233,7 +233,7 @@ def test_driver_waits_for_exact_result_after_unrelated_links(search_mode, hover_
                 assert self.current == "expanded_term" and not self.term_open
                 return
             if state == "visible":
-                if self.current == "term" and search_mode == "library_shell":
+                if self.current == "term" and search_mode in ("library_shell", "term_hidden"):
                     from playwright.sync_api import TimeoutError as BrowserTimeout
                     raise BrowserTimeout("No term control")
                 if self.current in ("term", "expanded_term"):
@@ -278,7 +278,7 @@ def test_driver_waits_for_exact_result_after_unrelated_links(search_mode, hover_
         def count(self):
             if search_mode == "filters" and self.current in ("number", "3305"):
                 return 1
-            return int(self.current == "Syllabus Library" or (self.current == "search" and search_mode != "hidden"))
+            return int(self.current == "Syllabus Library" or (self.current == "search" and search_mode not in ("hidden", "library_shell")))
 
         def scroll_into_view_if_needed(self, **kwargs):
             assert self.current == "Syllabus Library"
@@ -367,7 +367,7 @@ def test_driver_waits_for_exact_result_after_unrelated_links(search_mode, hover_
             from playwright.sync_api import TimeoutError as BrowserTimeout
 
             assert self.current == "search" and search_mode != "filters"
-            if search_mode != "fill":
+            if search_mode not in ("fill", "term_hidden"):
                 raise BrowserTimeout("Search fill timed out")
             self.query = query
 
@@ -416,6 +416,12 @@ def test_driver_waits_for_exact_result_after_unrelated_links(search_mode, hover_
         assert result["status"] == "discovery_term_control_unavailable"
         assert result["html"] == ""
         assert not session._page.selected
+        return
+    if search_mode == "term_hidden":
+        assert result["status"] == "rendered"
+        assert session._page.query == "MAP 3305"
+        assert session._page.submitted
+        assert "Historic" not in session._page.selected
         return
     assert result["status"] == "rendered"
     assert session._page.query == ("MAP 3305" if search_mode in ("fill", "keyboard") else None)

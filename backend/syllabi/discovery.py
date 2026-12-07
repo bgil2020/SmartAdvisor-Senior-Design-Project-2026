@@ -311,12 +311,18 @@ class PlaywrightDiscoverySession:
         started = time.monotonic()
         html = ""
         status = "discovery_timeout"
+        exact_only = False
         try:
             progress("library_search", "navigating_library")
             self._page.goto(LIBRARY_URL, wait_until="domcontentloaded", timeout=self._remaining_ms())
             self._check_library_access()
             progress("library_search", "library_dom_ready")
-            course_filtered = self._prepare_filters(query)
+            try:
+                course_filtered = self._prepare_filters(query)
+            except LibraryTermControlUnavailable:
+                exact_only = True
+                course_filtered = False
+                progress("library_search", "searching_without_term_filter")
             self._check_library_access()
             query_entered = False
             if not course_filtered:
@@ -352,6 +358,8 @@ class PlaywrightDiscoverySession:
                     self._check_library_access()
                     progress("library_search", "submitting_search")
                     search.press("Enter", timeout=self._remaining_ms())
+                elif exact_only:
+                    raise LibraryTermControlUnavailable
             results_heading = self._page.get_by_role("heading", name="Syllabus Library", exact=True)
             if results_heading.count() == 1:
                 progress("library_search", "scrolling_to_library_results")
@@ -419,6 +427,9 @@ class PlaywrightDiscoverySession:
                             status = "discovery_response_too_large"
                             break
                         if end == total:
+                            if exact_only:
+                                status = "discovery_term_control_unavailable"
+                                break
                             html = "".join(f'<a href="{escape(url, quote=True)}">{escape(text)}</a>'
                                            for url, text in scanned.items())
                             status = "rendered"
