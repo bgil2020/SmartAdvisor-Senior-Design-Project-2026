@@ -318,6 +318,7 @@ export const ConversationalAssistant: React.FC<Props> = ({
       satisfied_with_performance: includeContext ? satisfaction : null, work_hours: includeContext ? Number(workHours) : null,
       preferred_max_credits: 15, recent_courses: includeContext && recentCourses.length > 0 ? recentCourses : null,
       term: (sourceContext?.term_id ?? manualTerm) || selectedTerm,
+      use_live_schedule: selectionSnapshot.length > 0,
       sections: selectionSnapshot.length > 0 ? selectionSnapshot : undefined,
       selected_sections: selectionSnapshot.length > 0 ? selectionSnapshot : undefined,
       session_evidence: sessionEvidence,

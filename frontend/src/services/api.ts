@@ -293,6 +293,7 @@ export async function checkCompatibility(
 }
 
 export interface ConversationRequest {
+  use_live_schedule?: boolean;
   message: string;
   student_id?: string | null;
   recent_difficulty?: number | null;

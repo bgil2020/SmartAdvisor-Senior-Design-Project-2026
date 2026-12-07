@@ -458,6 +458,9 @@ def get_sections(
 
     else:
         results = courses.copy()
+    if course and not term:
+        wanted = "".join(course.split()).upper()
+        results = results[results["COURSE"].fillna("").astype(str).str.replace(r"\s+", "", regex=True).str.upper() == wanted]
     if crn:
         crn_column = require_column("CRN")
 
@@ -555,51 +558,40 @@ def get_sections(
 def get_alternatives(
     crn: str = Query(..., pattern=r"^[0-9]+$"),
     selected_crns: str | None = Query(default=None),
-    term: str = Query(..., pattern=r"^[0-9]{6}$"),
-    course_codes: str = Query(...),
+    term: str | None = Query(default=None, pattern=r"^[0-9]{6}$"),
+    course_codes: str | None = Query(default=None),
 ):
-    selected = []
+    selected = [value.strip() for value in (selected_crns or "").split(",") if value.strip()]
+    if (term is None) != (course_codes is None):
+        raise HTTPException(status_code=400, detail="Provide both term and course codes for current section data.")
 
-    if selected_crns:
-        selected = [
-            value.strip()
-            for value in selected_crns.split(",")
-            if value.strip()
-        ]
-
-    requested_courses = list(dict.fromkeys(
-        "".join(code.split()).upper()
-        for code in course_codes.split(",")
-        if code.strip()
-    ))
-
-    if not requested_courses:
-        raise HTTPException(
-            status_code=400,
-            detail="Course codes are required.",
-        )
-
-    try:
-        live_courses = get_live_scheduling_catalog(
-            term,
-            requested_courses,
-        )
-    except Exception as error:
-        raise HTTPException(
-            status_code=503,
-            detail="Current course information is unavailable.",
-        ) from error
+    catalog = courses
+    if term is not None:
+        requested_courses = list(dict.fromkeys(
+            "".join(code.split()).upper()
+            for code in (course_codes or "").split(",")
+            if code.strip()
+        ))
+        if not requested_courses:
+            raise HTTPException(status_code=400, detail="Course codes are required.")
+        try:
+            catalog = get_live_scheduling_catalog(term, requested_courses)
+        except Exception as error:
+            raise HTTPException(
+                status_code=503,
+                detail="Current course information is unavailable.",
+            ) from error
 
     try:
         alternatives = find_alternative_sections(
-            live_courses,
+            catalog,
             conflicted_crn=crn,
             selected_crns=selected,
             max_results=3,
         )
     except ValueError as error:
         raise HTTPException(
-            status_code=422,
+            status_code=404 if term is None else 422,
             detail=str(error),
         ) from error
 
@@ -608,7 +600,7 @@ def get_alternatives(
     for section in alternatives:
         record = {}
 
-        for column in live_courses.columns:
+        for column in catalog.columns:
             if column == "MEETINGS":
                 continue
 

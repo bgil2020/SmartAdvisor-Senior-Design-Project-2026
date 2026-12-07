@@ -20,6 +20,7 @@ from backend.rag.grade_relationships import requested_letter_grade
 from backend.rag.service import answer_information_records
 from backend.course_descriptions.runtime import acquire_exact_course_description, _mapping as catalog_mapping
 from backend.syllabi.runtime import acquire_exact_syllabus, _mapping as syllabus_mapping
+from backend.course_data.scheduling_adapter import get_live_scheduling_catalog
 from backend.logging_config import get_api_logger
 from backend.conversation_progress import progress, progress_sink
 from backend.source_cache import cached_source, foreground_active, foreground_source_priority, prefetch_enabled, prefetch_slot
@@ -100,6 +101,7 @@ class ConversationRequest(BaseModel):
     preferred_max_credits: float | None = Field(default=None, ge=1, le=30, description="Max target credits")
     recent_courses: list[str] | None = Field(default=None, description="Previously completed recent course codes")
     term: int | str | None = Field(default=None, description="Term code for section lookups, e.g. 202608")
+    use_live_schedule: bool = False
     sections: list[Any] | None = Field(
         default=None, description="Explicit list of sections to compare (CRNs or course+section dicts)"
     )
@@ -765,7 +767,35 @@ def _handle_conversation(req: ConversationRequest):
         # B. Scheduling Engine (conflict / alternative)
         if target_handler == HANDLER_SCHEDULING:
             intent = policy_resp.get("intent")
-            courses_catalog = get_course_catalog()
+            if req.use_live_schedule:
+                identifiers = [*(req.sections or []), *(req.selected_sections or []), req.target_section]
+                course_codes = {
+                    "".join(str(item["course"]).split()).upper()
+                    for item in identifiers if isinstance(item, dict) and item.get("course")
+                }
+                course_codes.update(extracted_courses)
+                section_terms = {str(item["term"]) for item in identifiers
+                                 if isinstance(item, dict) and item.get("term")}
+                term = next(iter(section_terms)) if len(section_terms) == 1 else req.term
+                if len(section_terms) > 1 or not re.fullmatch(r"[0-9]{6}", str(term)) or not course_codes:
+                    return _build_response(
+                        status="clarification", raw_message=message, disposition=disposition,
+                        target_handler=target_handler, response_code="MISSING_LIVE_SCHEDULE_SCOPE",
+                        response_text="Select a semester and course sections to check the current schedule.",
+                        safe_to_route=False, engine_executed=False, extracted_courses=extracted_courses,
+                    )
+                try:
+                    courses_catalog = get_live_scheduling_catalog(term, sorted(course_codes))
+                    req = req.model_copy(update={"term": term})
+                except (ValueError, RuntimeError):
+                    return _build_response(
+                        status="engine_unavailable", raw_message=message, disposition=disposition,
+                        target_handler=target_handler, response_code="LIVE_SCHEDULE_UNAVAILABLE",
+                        response_text="Current section information is unavailable. The schedule could not be verified.",
+                        safe_to_route=False, engine_executed=False, extracted_courses=extracted_courses,
+                    )
+            else:
+                courses_catalog = get_course_catalog()
 
             # Helper for detecting unsupported user preferences in prompt
             unsupported_prefs = []

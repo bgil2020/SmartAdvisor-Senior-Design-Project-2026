@@ -123,3 +123,39 @@ def test_online_modality_filter():
 
     assert data["count"] > 0
     assert data["filters"]["modality"] == "online"
+
+
+def test_planner_chat_conflict_uses_scoped_banner_rows(monkeypatch):
+    from backend.course_data import scheduling_adapter
+
+    def banner_rows(term, codes):
+        assert term == "202701"
+        assert set(codes) == {"CAP4773", "MAP3305"}
+        return {
+            code: {"stale": False, "sections": [{
+                "term": term, "crn": str(91001 + index), "course_code": code, "section": "001",
+                "meetings": [{"days": ["Tuesday"], "display_start_time": "04:00 PM",
+                              "display_end_time": "05:00 PM"}],
+            }]}
+            for index, code in enumerate(codes)
+        }
+
+    monkeypatch.setattr(scheduling_adapter, "get_semester_courses", banner_rows)
+    payload = {
+        "message": "Do these classes conflict?",
+        "use_live_schedule": True,
+        "sections": [
+            {"course": "CAP 4773", "crn": "91001", "section": "001", "term": "202701"},
+            {"course": "MAP 3305", "crn": "91002", "section": "001", "term": "202701"},
+        ],
+    }
+    result = client.post("/conversation", json=payload).json()
+    assert result["response_code"] == "SCHEDULE_CONFLICT_FOUND"
+    assert result["engine_executed"] is True
+
+    monkeypatch.setattr(scheduling_adapter, "get_semester_courses", lambda term, codes: {
+        code: {"stale": True, "sections": []} for code in codes
+    })
+    result = client.post("/conversation", json=payload).json()
+    assert result["response_code"] == "LIVE_SCHEDULE_UNAVAILABLE"
+    assert result["engine_executed"] is False

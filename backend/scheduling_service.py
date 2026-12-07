@@ -355,7 +355,7 @@ def evaluate_alternative_sections(
         resolved_selected.append(format_section_record(s_row))
 
     try:
-        alternatives = find_alternative_sections(
+        alternatives = [] if unknown_sched_sections else find_alternative_sections(
             courses=courses,
             conflicted_crn=target_crn,
             selected_crns=selected_crns,
