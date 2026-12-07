@@ -1165,7 +1165,8 @@ def test_exact_planner_questions_skip_provider_and_topic_followups_keep_context(
         rec["content_sha256"] = syllabus_content_hash(rec)
         return attach_provenance(rec)
 
-    cap_record = make_syllabus("CAP4773", "003", "capdoc123", "Data mining, classification, clustering.", "Midterm 40%, Project 60%")
+    cap_record = make_syllabus("CAP4773", "003", "capdoc123", "Data mining, classification, clustering.",
+                               "Midterm 40%, Project 60%. Letter Grade Percentage A 90% - 100%.")
     map_record = make_syllabus("MAP3305", "001", "mapdoc123", "Differential equations and Laplace transforms.", "Exams 85%, Quizzes 15%")
     selected = [
         {"course": "CAP 4773", "section": "003", "crn": "19409", "term": 202701, "title": "Data Mining"},
@@ -1189,6 +1190,18 @@ def test_exact_planner_questions_skip_provider_and_topic_followups_keep_context(
     assert direct["status"] == "grounded_answer", direct
     assert direct["source_scope"]["course_code"] == "MAP3305"
     assert direct["parser_source"] == "deterministic"
+
+    grade = client.post("/conversation", json={
+        "message": "what grade do i need in cap to get an A in the class?",
+        "selected_sections": selected,
+        "session_evidence": [map_record, cap_record],
+        "session_context": direct["source_scope"],
+    }).json()
+    assert grade["status"] == "grounded_answer", grade
+    assert grade["parser_source"] == "deterministic"
+    assert grade["source_scope"]["course_code"] == "CAP4773"
+    assert "90%" in grade["response_text"]
+    assert {(source["course_code"], source["section"]) for source in grade["citations"]} == {("CAP4773", "003")}
 
     switched = client.post("/conversation", json={
         "message": "and what about cap?",

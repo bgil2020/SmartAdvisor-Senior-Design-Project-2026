@@ -1,5 +1,6 @@
 import re
 from typing import Dict, Any
+from backend.rag.grade_relationships import asks_about_letter_grade_threshold
 try:
     from backend.app.conversational.entity_extractor import extract_entities
     from backend.app.conversational.intent_classifier import (
@@ -86,6 +87,8 @@ def requires_advisor_escalation(message: str) -> bool:
 
 def is_future_rag_candidate(message: str, extractor_result: dict) -> bool:
     msg = message.lower()
+    if asks_about_letter_grade_threshold(message):
+        return True
     # Ordinary course-content questions are informational lookups even when
     # the deterministic intent classifier has no core-engine intent for them.
     # Keep this phrasing-based so an explicitly named course remains the

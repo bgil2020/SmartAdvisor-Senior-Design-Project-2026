@@ -18,7 +18,7 @@ from backend.session_evidence import (
     validate_session_records,
 )
 from backend.app.conversational.entity_extractor import extract_course_codes
-from backend.rag.grade_relationships import requested_letter_grade
+from backend.rag.grade_relationships import asks_about_letter_grade_threshold, requested_letter_grade
 from backend.rag.service import answer_information_records, compare_syllabus_topics
 from backend.course_descriptions.runtime import acquire_exact_course_description, _mapping as catalog_mapping
 from backend.syllabi.playwright_driver import acquisition_browser_mode
@@ -685,10 +685,11 @@ def _handle_conversation(req: ConversationRequest):
     elif direct := _DIRECT_PLANNER_QUESTION.fullmatch(message):
         targets = _resolved_message_courses(direct["course"], [], "deterministic", attached_for_followup)
 
-    policy_resp = build_conversation_response(candidate) if len(targets) == 1 else {}
+    grade_threshold = asks_about_letter_grade_threshold(candidate)
+    policy_resp = build_conversation_response(candidate) if len(targets) == 1 or grade_threshold else {}
     deterministic_rag = policy_resp.get("disposition") == DISPOSITION_RAG
     selected_scope = _selected_source_context(attached_for_followup, targets, req.term) if deterministic_rag else None
-    if selected_scope and selected_scope["term_id"] and selected_scope["section"]:
+    if (grade_threshold and deterministic_rag) or (selected_scope and selected_scope["term_id"] and selected_scope["section"]):
         effective_query = candidate
         llm_resolved = None
         progress("intent_parser", "deterministic")

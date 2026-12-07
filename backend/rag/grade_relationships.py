@@ -14,7 +14,7 @@ GRADE_LABEL = r"[ABCDF][+-]?"
 RANGE_SEPARATOR = r"(?:-|–|—|to|through)"
 
 _LETTER_GRADE_QUESTION = re.compile(
-    rf"(?i:\b(?:get|earn|make|receive|qualify\s+for|need\s+for)\s+an?\s+)"
+    rf"(?i:\b(?:get|earn|make|receive|qualify\s+for|need(?:ed)?\s+for|required\s+for)\s+an?\s+)"
     rf"(?P<grade>{GRADE_LABEL})(?=\s*(?:[?.!,]|$|(?i:\b(?:in|for|on|overall|grade)\b)))"
 )
 
@@ -35,6 +35,16 @@ def requested_letter_grade(question: str) -> str | None:
     """Recognize an explicit letter-grade target without treating articles as grades."""
     match = _LETTER_GRADE_QUESTION.search(question)
     return match.group("grade") if match else None
+
+
+def asks_about_letter_grade_threshold(question: str) -> bool:
+    """A required grade threshold is a syllabus lookup, separate from predictions."""
+    return requested_letter_grade(question) is not None and bool(re.match(
+        r"\s*(?:what|which)\s+(?:do\s+i\s+need|"
+        r"(?:minimum\s+)?(?:grade|score|percentage|average|mark|points)\b[^?.!]{0,100}"
+        r"\b(?:need(?:ed)?|required|minimum)\b)",
+        question, re.I,
+    ))
 
 
 def normalize_number(value: str) -> str:
