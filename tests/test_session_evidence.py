@@ -622,6 +622,38 @@ def test_foreground_question_preempts_unrelated_background_prefetch(monkeypatch)
     assert order.index(("preempted", "CAP4773")) < order.index(("acquired", "MAP3305"))
 
 
+def test_browser_worker_observes_unrelated_prefetch_cancellation(monkeypatch):
+    from backend import source_cache
+    from backend.syllabi import runtime
+
+    started = threading.Event()
+    cancelled = threading.Event()
+    monkeypatch.setenv("ACQUISITION_REUSE_BROWSER", "true")
+    monkeypatch.setattr(source_cache, "_preempted_prefetch", None)
+
+    def read_mapping(*args, reuse_browser):
+        assert reuse_browser
+        assert not source_cache.current_acquisition_cancelled()
+        started.set()
+        assert cancelled.wait(5)
+        return {"status": "prefetch_preempted" if source_cache.current_acquisition_cancelled() else "acquired"}
+
+    def prefetch():
+        with source_cache.background_prefetch_scope("CAP4773", term="202701", section="003"):
+            return runtime._run_mapping({})
+
+    monkeypatch.setattr(runtime, "_read_mapping", read_mapping)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        request = pool.submit(prefetch)
+        try:
+            assert started.wait(5)
+            assert not source_cache.preempt_unrelated_prefetch({"CAP4773"})
+            assert source_cache.preempt_unrelated_prefetch({"MAP3305"})
+        finally:
+            cancelled.set()
+        assert request.result(timeout=5)["status"] == "prefetch_preempted"
+
+
 def test_preempted_prefetch_resumes_after_foreground_request_finishes(monkeypatch):
     from backend import conversational_router, source_cache
 

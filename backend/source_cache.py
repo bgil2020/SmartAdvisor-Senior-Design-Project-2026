@@ -4,7 +4,8 @@ import os
 from collections import OrderedDict
 from concurrent.futures import Future, TimeoutError
 from contextlib import contextmanager
-from threading import Event, Lock, local
+from contextvars import ContextVar
+from threading import Event, Lock
 from time import monotonic
 
 from .conversation_progress import progress
@@ -16,7 +17,7 @@ _inflight = {}
 _foreground_count = 0
 _active_prefetch: tuple[str, Event, tuple[str, str, str, str | None] | None] | None = None
 _preempted_prefetch: tuple[str, str, str, str | None] | None = None
-_thread_state = local()
+_prefetch_cancel_event: ContextVar[Event | None] = ContextVar("prefetch_cancel_event", default=None)
 prefetch_slot = Lock()
 
 
@@ -42,21 +43,20 @@ def background_prefetch_scope(
     norm_course = str(course_code).replace(" ", "").upper()
     target = (norm_course, str(term), str(section), crn) if term and section else None
     token = (norm_course, cancel_event, target)
-    previous_event = getattr(_thread_state, "cancel_event", None)
-    _thread_state.cancel_event = cancel_event
+    context_token = _prefetch_cancel_event.set(cancel_event)
     with _lock:
         _active_prefetch = token
     try:
         yield cancel_event
     finally:
-        _thread_state.cancel_event = previous_event
+        _prefetch_cancel_event.reset(context_token)
         with _lock:
             if _active_prefetch is token:
                 _active_prefetch = None
 
 
 def current_acquisition_cancelled() -> bool:
-    cancel_event = getattr(_thread_state, "cancel_event", None)
+    cancel_event = _prefetch_cancel_event.get()
     return bool(cancel_event is not None and cancel_event.is_set())
 
 
