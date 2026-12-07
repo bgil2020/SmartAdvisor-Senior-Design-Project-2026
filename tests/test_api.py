@@ -39,8 +39,8 @@ def test_courses_report_only_enabled_exact_approved_information_sources(monkeypa
     map_course = next(record for record in records if record["COURSE"].replace(" ", "") == "MAP3305")
     assert cap["INFORMATION_SOURCE_MAPPINGS"] == ["course_description", "syllabus"]
     assert cap["INFORMATION_SOURCES"] == ["course_description", "syllabus"]
-    assert map_course["INFORMATION_SOURCE_MAPPINGS"] == []
-    assert map_course["INFORMATION_SOURCES"] == []
+    assert map_course["INFORMATION_SOURCE_MAPPINGS"] == ["syllabus"]
+    assert map_course["INFORMATION_SOURCES"] == ["syllabus"]
 
 
 def test_courses_do_not_advertise_disabled_source_workflows(monkeypatch):
@@ -58,11 +58,11 @@ def test_courses_advertise_opt_in_syllabus_discovery_without_claiming_static_map
     monkeypatch.setenv("SYLLABUS_AUTO_DISCOVERY_ENABLED", "true")
 
     records = client.get("/courses").json()["courses"]
-    map_course = next(record for record in records if record["COURSE"].replace(" ", "") == "MAP3305")
+    unmapped_course = next(record for record in records if record["COURSE"].replace(" ", "") == "EGN3343")
 
-    assert map_course["INFORMATION_SOURCE_MAPPINGS"] == []
-    assert map_course["INFORMATION_SOURCES"] == ["syllabus"]
-    assert map_course["INFORMATION_SOURCE_DISCOVERY"] == ["syllabus"]
+    assert unmapped_course["INFORMATION_SOURCE_MAPPINGS"] == []
+    assert unmapped_course["INFORMATION_SOURCES"] == ["syllabus"]
+    assert unmapped_course["INFORMATION_SOURCE_DISCOVERY"] == ["syllabus"]
 
 
 def test_get_cap_4773_sections():

@@ -117,7 +117,7 @@ def acquire_exact_syllabus(course_code: str, term_id: str, section: str) -> dict
 def _run_mapping(mapping: dict[str, Any]) -> dict[str, Any]:
     timeout_seconds = max(1.0, float(os.getenv("ACQUISITION_TIMEOUT_SECONDS", "20")))
     maximum_html_bytes = max(1024, int(os.getenv("ACQUISITION_MAX_RENDERED_HTML_BYTES", str(2 * 1024 * 1024))))
-    readiness_text = os.getenv("ACQUISITION_READINESS_TEXT", "Course Evaluation Method")
+    readiness_text = os.getenv("ACQUISITION_READINESS_TEXT", mapping.get("readiness_text", "Course Evaluation Method"))
     started = time.monotonic()
     progress("source_queue")
     if not _browser_slot.acquire(timeout=5):
