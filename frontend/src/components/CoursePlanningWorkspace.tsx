@@ -91,13 +91,18 @@ export function CoursePlanningWorkspace({
   const [loadingSubjects, setLoadingSubjects] = useState(false);
   const subjectRequestId = useRef(0);
 
-  useEffect(() => {
+  const [previousTerm, setPreviousTerm] = useState(selectedTerm);
+  if (previousTerm !== selectedTerm) {
+    setPreviousTerm(selectedTerm);
     setSubjectSearch('');
     setSubjects([]);
     setSubjectCode('');
     setCourseNumber('');
     setSubjectError(null);
     setLoadingSubjects(false);
+  }
+
+  useEffect(() => {
     return () => { subjectRequestId.current += 1; };
   }, [selectedTerm]);
 
