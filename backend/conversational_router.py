@@ -573,6 +573,7 @@ def _handle_conversation(req: ConversationRequest):
                 acquisition_status = str(result.get("status") or "unknown")
                 failure_text = {
                     "discovery_error": "The public syllabus library search could not complete.",
+                    "discovery_term_control_unavailable": "The public syllabus library did not provide a usable term selector.",
                     "discovery_timeout": "The public syllabus library did not finish searching in time.",
                     "discovery_results_unconfirmed": "The public syllabus library did not show a confirmed result for that section.",
                     "source_queue_timeout": "The source lookup was still busy when this request stopped waiting.",

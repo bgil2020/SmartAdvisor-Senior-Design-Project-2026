@@ -184,7 +184,7 @@ def test_unrelated_numbers_in_title_do_not_match_the_requested_section():
     assert exact_syllabus_candidates(html, course_code="MAP3305", term_id="202608", section="003") == []
 
 
-@pytest.mark.parametrize("search_mode", ["filters", "fill", "keyboard", "hidden"])
+@pytest.mark.parametrize("search_mode", ["filters", "fill", "keyboard", "hidden", "library_shell"])
 @pytest.mark.parametrize("hover_timeout", [False, True])
 @pytest.mark.parametrize("term_click_timeout", [False, True])
 def test_driver_waits_for_exact_result_after_unrelated_links(search_mode, hover_timeout, term_click_timeout):
@@ -233,6 +233,9 @@ def test_driver_waits_for_exact_result_after_unrelated_links(search_mode, hover_
                 assert self.current == "expanded_term" and not self.term_open
                 return
             if state == "visible":
+                if self.current == "term" and search_mode == "library_shell":
+                    from playwright.sync_api import TimeoutError as BrowserTimeout
+                    raise BrowserTimeout("No term control")
                 if self.current in ("term", "expanded_term"):
                     assert self.term_open == (self.current == "expanded_term")
                     return
@@ -245,7 +248,10 @@ def test_driver_waits_for_exact_result_after_unrelated_links(search_mode, hover_
             self.pending_group = None
         get_by_label = get_by_placeholder
 
-        def get_by_text(self, pattern):
+        def get_by_text(self, pattern, **kwargs):
+            if isinstance(pattern, str):
+                self.current = "missing_heading"
+                return self
             caption = "Fall 2026 - 1 Full Term • MAP 3305 003"
             self.current = "card" if pattern.fullmatch(caption) else "pager"
 
@@ -285,7 +291,10 @@ def test_driver_waits_for_exact_result_after_unrelated_links(search_mode, hover_
                 first = property(lambda self: self)
 
                 def or_(self, other):
-                    return other
+                    return self if name == "term" else other
+
+                def and_(self, other):
+                    return other if other is not page else self
 
                 def count(self):
                     return int(name == "filters" or page.filters_open)
@@ -326,7 +335,9 @@ def test_driver_waits_for_exact_result_after_unrelated_links(search_mode, hover_
 
                 return CardScope()
             if selector.startswith("app-term-selector-advanced"):
-                return self.filter_control("expanded_term" if "aria-expanded" in selector else "term")
+                return self.filter_control("term")
+            if selector == '[aria-expanded="true"]:visible':
+                return self.filter_control("expanded_term")
             elif selector.startswith("app-subject-selector"):
                 return self.filter_control("subject")
             elif selector == "button.inline-filter-button:visible":
@@ -397,9 +408,15 @@ def test_driver_waits_for_exact_result_after_unrelated_links(search_mode, hover_
     session._page = SyntheticPage()
     session._responses = session._relevant_responses = session._access_denials = session._page_access_denials = 0
     session._rate_limited = session._response_budget_exhausted = False
+    session._library_data_failures = session._library_script_failures = 0
     result = session.search("MAP 3305", term_name="Fall 2026", section="003", matches=lambda html: exact_syllabus_candidates(
         html, course_code="MAP3305", term_id="202608", section="003",
     ))
+    if search_mode == "library_shell":
+        assert result["status"] == "discovery_term_control_unavailable"
+        assert result["html"] == ""
+        assert not session._page.selected
+        return
     assert result["status"] == "rendered"
     assert session._page.query == ("MAP 3305" if search_mode in ("fill", "keyboard") else None)
     assert session._page.submitted is (search_mode in ("fill", "keyboard"))

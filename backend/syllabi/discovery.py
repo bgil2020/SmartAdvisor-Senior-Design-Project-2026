@@ -135,6 +135,10 @@ class DiscoveryLimits:
             raise ValueError("Discovery limits must be positive")
 
 
+class LibraryTermControlUnavailable(TimeoutError):
+    """The library loaded without a usable semester selector."""
+
+
 class PlaywrightDiscoverySession:
     """Fresh browser context that uses only the public library's visible UI."""
 
@@ -165,6 +169,8 @@ class PlaywrightDiscoverySession:
         self._relevant_responses = 0
         self._access_denials = 0
         self._page_access_denials = 0
+        self._library_data_failures = 0
+        self._library_script_failures = 0
         self._rate_limited = False
         self._response_budget_exhausted = False
         self._page.on("response", self._on_response)
@@ -175,7 +181,11 @@ class PlaywrightDiscoverySession:
         self._responses += 1
         role = classify_discovery_response(response.url, response.request.resource_type)
         if role != "relevant_source":
+            if role == "static_asset" and response.request.resource_type == "script" and response.status >= 400:
+                self._library_script_failures += 1
             return
+        if response.request.resource_type in {"xhr", "fetch"} and response.status >= 400:
+            self._library_data_failures += 1
         self._relevant_responses += 1
         if response.status in {401, 403}:
             self._access_denials += 1
@@ -197,15 +207,27 @@ class PlaywrightDiscoverySession:
 
         page = self._page
         term_selector = 'app-term-selector-advanced mat-select[role="combobox"]'
-        term_control = page.locator(f'{term_selector}[aria-disabled="false"]:visible')
-        expanded_term = page.locator(f'{term_selector}[aria-expanded="true"]:visible')
+        term_controls = page.locator(term_selector).or_(
+            page.get_by_role("combobox", name=re.compile(r"^term(?: selector)?$", re.I)),
+        )
+        term_control = term_controls.and_(page.locator(':visible:not([aria-disabled="true"]):not([disabled])')).first
+        expanded_term = term_controls.and_(page.locator('[aria-expanded="true"]:visible')).first
         progress("library_search", "waiting_for_enabled_term_control")
         try:
-            term_control.wait_for(state="visible", timeout=min(8_000, self._remaining_ms()))
+            term_control.wait_for(state="visible", timeout=min(12_000, self._remaining_ms()))
         except BrowserTimeout:
             self._check_library_access()
-            progress("library_search", "term_control_missing_or_disabled")
-            raise
+            if term_controls.count():
+                progress("library_search", "term_control_hidden_or_disabled")
+            elif page.get_by_text("Syllabus Library", exact=True).count():
+                progress("library_search", "library_visible_without_term_control")
+            else:
+                progress("library_search", "library_shell_without_term_control")
+            if self._library_data_failures:
+                progress("library_search", "library_data_http_error")
+            if self._library_script_failures:
+                progress("library_search", "library_script_http_error")
+            raise LibraryTermControlUnavailable from None
         progress("library_search", "opening_term_dropdown")
         try:
             term_control.click(timeout=min(2_000, self._remaining_ms()))
@@ -235,7 +257,7 @@ class PlaywrightDiscoverySession:
                 self._check_library_access()
         page.keyboard.press("Escape")
         progress("library_search", "waiting_for_term_dropdown_to_close")
-        page.locator(f'{term_selector}[aria-expanded="true"]:visible').wait_for(
+        expanded_term.wait_for(
             state="hidden", timeout=self._remaining_ms(),
         )
 
@@ -407,6 +429,8 @@ class PlaywrightDiscoverySession:
                         hover_attempted = reported_links = False
                 status = "discovery_results_unconfirmed"
                 self._page.wait_for_timeout(min(200, self._remaining_ms()))
+        except LibraryTermControlUnavailable:
+            status = "discovery_term_control_unavailable"
         except (BrowserTimeout, TimeoutError):
             pass
         except PermissionError:
