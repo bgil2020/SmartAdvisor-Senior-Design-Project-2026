@@ -30,7 +30,8 @@ function responseStatusLabel(response: ConversationResponse): string {
   const labels: Record<ConversationResponse['status'], string> = {
     engine_executed: 'Backend engine result', clarification: 'Clarification needed', escalation: 'Advisor escalation',
     rag_inactive: 'Informational response', unsupported: 'Unsupported scope', engine_unavailable: 'Structured feature required',
-    engine_error: 'Engine error', grounded_answer: 'Source-Grounded Session Answer', acquisition_failed: 'Source Unavailable', no_relevant_evidence: 'Source Unavailable',
+    engine_error: 'Engine error', grounded_answer: 'Source-Grounded Session Answer', general_chat: 'SmartAdvisor chat',
+    acquisition_failed: 'Source Unavailable', no_relevant_evidence: 'Source Unavailable',
   };
   return labels[response.status];
 }
@@ -135,6 +136,7 @@ function AssistantResponse({ entry, isLatest, onChooseCourse, onTypeTick }: {
   });
   if (!response) return <p>{entry.text}</p>;
   const grounded = response.status === 'grounded_answer';
+  const generalChat = response.status === 'general_chat';
   const selection = entry.selectionSnapshot ?? [];
   const usedSelectedSchedule = response.target_handler === 'scheduling_engine' && selection.length > 0;
   const choiceLimit = response.status === 'clarification' && response.missing_context.includes('term_id')
@@ -146,7 +148,7 @@ function AssistantResponse({ entry, isLatest, onChooseCourse, onTypeTick }: {
         <span className={`response-status response-${response.status}`}>{responseStatusLabel(response)}</span>
         {!grounded && <span>{responseDetailLabel(response)}</span>}
       </div>
-      <p className={grounded ? 'response-answer' : undefined}>
+      <p className={grounded || generalChat ? 'response-answer' : undefined}>
         {displayedAnswer}
         {typing && <span className="typing-cursor" aria-hidden="true" />}
       </p>
@@ -170,7 +172,7 @@ function AssistantResponse({ entry, isLatest, onChooseCourse, onTypeTick }: {
         </div>
       )}
       {!typing && response.actionable_guidance && <div className="response-guidance response-reveal"><strong>Guidance:</strong> {response.actionable_guidance}</div>}
-      {!typing && response.generation_fallback_used && <div className="response-fallback response-reveal">A generated summary was unavailable, so the relevant validated source excerpts are shown directly.</div>}
+      {!typing && response.generation_fallback_used && response.generation_source === 'source_excerpt_fallback' && <div className="response-fallback response-reveal">A generated summary was unavailable, so the relevant validated source excerpts are shown directly.</div>}
       {!typing && isLatest && ['SOURCE_SCOPE_AMBIGUOUS', 'SOURCE_SCOPE_INCOMPLETE', 'SOURCE_SCOPE_NEEDS_PLANNER_SECTION'].includes(response.response_code)
         && <a className="chat-course-picker-link response-reveal" href="#course-picker">Go to course picker</a>}
       {!typing && response.missing_context.length > 0 && !response.response_code.startsWith('SOURCE_SCOPE_')
@@ -183,7 +185,7 @@ function AssistantResponse({ entry, isLatest, onChooseCourse, onTypeTick }: {
           {Array.isArray(response.engine_result.recommendations) && response.engine_result.recommendations.length > 0 && <ul>{response.engine_result.recommendations.map((item, index) => <li key={index}>{String(item)}</li>)}</ul>}
         </div>
       )}
-      {!typing && (grounded ? (
+      {!typing && (grounded || generalChat ? (
         <details className="response-source-note response-reveal">
           <summary>About this answer</summary>
           <small className="response-disclaimer">{response.disclaimer}</small>

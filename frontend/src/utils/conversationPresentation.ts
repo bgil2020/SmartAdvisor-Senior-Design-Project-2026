@@ -21,6 +21,7 @@ export function responseDetailLabel(response: ConversationResponse): string {
     course_compatibility_engine: 'Course workload check',
     online_override_eligibility_engine: 'Online-course screening',
     academic_advisor: 'Advisor assistance',
+    general_llm_chat: 'General conversation',
   };
   return labels[response.target_handler] ?? 'SmartAdvisor response';
 }
@@ -168,6 +169,12 @@ const STAGE_LABELS: Record<string, readonly string[]> = {
 
 function outcomeLabelGroup(stage: string, outcome?: string): readonly string[] | undefined {
   if (!outcome) return undefined;
+  if (stage === 'generation' && outcome === 'general_chat') {
+    return [
+      'Thinking through a reply',
+      'Putting together a friendly response',
+    ];
+  }
   if (stage === 'source_queue' && outcome === 'waiting_for_other_syllabus') {
     return [
       'Prioritizing your course question',

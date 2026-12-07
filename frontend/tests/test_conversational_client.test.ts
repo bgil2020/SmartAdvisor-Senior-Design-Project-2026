@@ -235,6 +235,9 @@ describe('Conversational Client Payload & State Handling', () => {
     assert.equal(new Set(joinedQueueSteps).size, 10);
     for (const label of joinedQueueSteps) assert.doesNotMatch(label ?? '', /\.\.\.|…/);
 
+    assert.equal(conversationProgressLabel('generation', 'general_chat'), 'Thinking through a reply');
+    assert.equal(responseDetailLabel({ target_handler: 'general_llm_chat', response_code: 'GENERAL_CHAT_RESPONSE' } as ConversationResponse), 'General conversation');
+
     const preemptQueueSteps = Array.from({ length: 4 }, (_, step) => conversationProgressLabel('source_queue', 'waiting_for_other_syllabus', step));
     assert.equal(new Set(preemptQueueSteps).size, 4);
     assert.ok(conversationMilestoneForEvent('banner_syllabus', 'banner_public_handoff_selected') > conversationMilestoneForEvent('source_queue', 'started'));

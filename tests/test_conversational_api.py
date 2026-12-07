@@ -185,3 +185,100 @@ def test_invalid_workload_parameters_validation():
         json={"message": "Can I take COP 3330 and CEN 4010?", "recent_difficulty": 10},
     )
     assert resp.status_code == 422
+
+
+def test_general_chat_handles_unrelated_question_warmly_with_offline_fallback(monkeypatch):
+    """Casual greetings like 'how are you' avoid robotic unsupported-scope errors."""
+    monkeypatch.setenv("CONVERSATIONAL_PARSER_MODE", "deterministic")
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
+    resp = client.post(
+        "/conversation",
+        json={
+            "message": "how are you",
+            "selected_sections": [
+                {"course": "CAP4773", "section": "003", "crn": "19409", "term": "202701"},
+                {"course": "MAP3305", "section": "001", "crn": "15394", "term": "202701"},
+            ],
+        },
+    )
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["status"] == "general_chat"
+    assert data["disposition"] == "general_chat"
+    assert data["target_handler"] == "general_llm_chat"
+    assert data["engine_executed"] is False
+    assert data["safe_to_route"] is False
+    assert data["extracted_courses"] == []
+    assert data["actionable_guidance"] is None
+    assert "not enabled" not in data["response_text"].lower()
+    assert "this prototype can currently help" not in data["response_text"].lower()
+
+
+def test_general_chat_uses_llm_provider_when_hybrid_or_openrouter_configured(monkeypatch):
+    """Unrelated prompts classified as unsupported_scope or general_chat receive an LLM reply."""
+    from types import SimpleNamespace
+    from unittest.mock import patch
+    import httpx
+    from backend.app.conversational.general_chat import generate_general_chat_reply
+    from backend.app.conversational.parser_contract import CanonicalParsingResult, INTENT_GENERAL_CHAT
+
+    monkeypatch.setenv("CONVERSATIONAL_PARSER_MODE", "hybrid")
+    monkeypatch.setenv("RAG_GENERATION_MODE", "openrouter")
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-openrouter-key")
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.delenv("OPENROUTER_TEST_REQUEST_BUDGET", raising=False)
+
+    captured_payloads = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        import json as _json
+        captured_payloads.append(_json.loads(request.content.decode("utf-8")))
+        return httpx.Response(
+            200,
+            json={
+                "model": "openrouter/test-free",
+                "choices": [{"message": {"content": "Doing great, thanks for asking! Happy to chat or help with your classes anytime."}}],
+            },
+        )
+
+    parsed = CanonicalParsingResult(
+        raw_message="how are you",
+        intent=INTENT_GENERAL_CHAT,
+        parser_source="llm",
+        model_id="gemini-3.5-flash-lite",
+    )
+
+    real_client_cls = httpx.Client
+
+    def mock_client_factory(*args, **kwargs):
+        return real_client_cls(transport=httpx.MockTransport(handler))
+
+    with (
+        patch("backend.conversational_router.parse_query", return_value=parsed),
+        patch("backend.app.conversational.general_chat.httpx.Client", side_effect=mock_client_factory),
+    ):
+        resp = client.post(
+            "/conversation",
+            json={
+                "message": "how are you",
+                "student_id": "Z24567901",
+                "work_hours": 15,
+                "recent_difficulty": 4,
+                "conversation_history": [
+                    {"role": "user", "text": "What topics are covered in map?"},
+                    {"role": "assistant", "text": "Ordinary differential equations.", "courses": ["MAP3305"]},
+                ],
+            },
+        )
+
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["status"] == "general_chat"
+    assert data["generation_source"] == "provider"
+    assert data["generation_fallback_used"] is False
+    assert "Doing great, thanks for asking!" in data["response_text"]
+    assert captured_payloads
+    serialized = str(captured_payloads[0])
+    assert "Z24567901" not in serialized
+    assert "work_hours" not in serialized

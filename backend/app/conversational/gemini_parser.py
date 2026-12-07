@@ -38,6 +38,7 @@ try:
         INTENT_INFORMATIONAL_RAG,
         INTENT_CLARIFICATION,
         INTENT_UNSUPPORTED,
+        INTENT_GENERAL_CHAT,
         SUPPORTED_INTENTS,
     )
 except ImportError:
@@ -53,6 +54,7 @@ except ImportError:
         INTENT_INFORMATIONAL_RAG,
         INTENT_CLARIFICATION,
         INTENT_UNSUPPORTED,
+        INTENT_GENERAL_CHAT,
         SUPPORTED_INTENTS,
     )
 
@@ -76,8 +78,9 @@ CRITICAL OPERATIONAL RULES:
    - 'advisor_escalation': Student asks for official university actions such as approving an override, waiving prerequisites, official registration, or graduation approval.
    - 'future_rag_candidate': Informational questions about academic policies, catalog descriptions, or syllabus contents.
      A question such as "How much is the final worth?", "Do I need to buy a book?", or "What happens if I miss class?" is informational even when the course is implicit. The backend resolves the selected offering or asks which one to use. For purely implicit references (where no course code, subject prefix, course number, or title is named), classify the intent and leave course and section identifiers empty. Whenever the student refers to a planner-selected course by partial name, subject prefix (such as "mac" for MAC2313), number, or title keyword, put the matching selected course code in course_codes. Clarify questions with no discernible intent.
-   - 'clarification': The request is too vague, ambiguous, or lacks enough information to determine intent.
-   - 'unsupported_scope': Topics completely outside academic advising and course scheduling.
+   - 'clarification': The request is too vague, ambiguous, or lacks enough information to determine an advising intent.
+   - 'general_chat': Greetings, small talk, pleasantries, or completely non-academic everyday questions unrelated to university courses, schedules, syllabi, or advising (for example "how are you", "hello", "thanks", "who are you", "tell me a joke", "what is the capital of France"). Never use 'general_chat' for course follow-ups, grade predictions, registration, overrides, or university policy requests.
+   - 'unsupported_scope': Academic or university advising requests outside SmartAdvisor's scope (such as predicting course grades, requesting registration, financial aid, or university policy exceptions).
 4. Interpret misspelled ordinary words by their meaning. Never correct or invent a course code,
    term, section, or CRN. If the student refers to one or more of the planner-selected courses by
    partial name, subject prefix, course number, or title (for example, "mac" when MAC2313 is selected,
@@ -91,6 +94,8 @@ CRITICAL OPERATIONAL RULES:
    intent="clarification" or is_uncertain=true. Instead, carry over the prior question's intent
    (e.g. "future_rag_candidate"), set is_uncertain=false, and ALWAYS set resolved_query to a complete
    standalone question combining the carried-over topic with the newly referenced or prior course.
+   Note: Casual greetings or unrelated small talk (such as "how are you" or "thanks") after a course
+   question are NOT follow-ups — classify those as intent="general_chat" with resolved_query=null.
    Examples:
    - History: "What topics are covered in map?" + Message: "and what about cap?" -> intent="future_rag_candidate", is_uncertain=false, course_codes=["CAP4773"], resolved_query="What topics are covered in CAP4773?"
    - History: "What topics are covered in MAP3305?" + Message: "what about grading?" -> intent="future_rag_candidate", is_uncertain=false, course_codes=["MAP3305"], resolved_query="What grading information is in MAP3305?"
@@ -117,6 +122,7 @@ class GeminiIntentSchema(BaseModel):
         "future_rag_candidate",
         "clarification",
         "unsupported_scope",
+        "general_chat",
     ] = Field(description="The primary user intent category.")
     course_codes: List[str] = Field(
         default_factory=list,

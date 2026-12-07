@@ -344,6 +344,7 @@ export interface ConversationResponse {
     | 'engine_unavailable'
     | 'engine_error'
     | 'grounded_answer'
+    | 'general_chat'
     | 'acquisition_failed'
     | 'no_relevant_evidence';
   raw_message: string;

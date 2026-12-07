@@ -145,10 +145,26 @@ class TestResponsePolicy(unittest.TestCase):
         self.assertEqual(resp["response_code"], "ADVISOR_ESCALATION_REQUIRED")
 
     def test_unsupported_request(self):
-        # 15. A clearly unrelated request becomes unsupported.
+        # 15. An out-of-scope academic request becomes unsupported.
         resp = build_conversation_response("What grade will I get if I take COP 3530 and CEN 4010?")
         self.assertEqual(resp["disposition"], "unsupported")
         self.assertEqual(resp["response_code"], "UNSUPPORTED_REQUEST")
+
+    def test_general_chat_greeting_and_unrelated_question(self):
+        for prompt in ("how are you", "hello!", "tell me a joke"):
+            with self.subTest(prompt=prompt):
+                resp = build_conversation_response(prompt)
+                self.assertEqual(resp["disposition"], "general_chat")
+                self.assertEqual(resp["target_handler"], "general_llm_chat")
+                self.assertEqual(resp["response_code"], "GENERAL_CHAT_RESPONSE")
+
+    def test_llm_unsupported_scope_without_academic_terms_routes_to_general_chat(self):
+        resp = build_conversation_response(
+            "What is the capital of France?",
+            parsed_result={"intent": "unsupported_scope", "course_codes": [], "crns": [], "needs_clarification": False},
+        )
+        self.assertEqual(resp["disposition"], "general_chat")
+        self.assertEqual(resp["target_handler"], "general_llm_chat")
 
     def test_top_level_keys_and_entities(self):
         # 16. Every response contains exactly the required top-level keys.

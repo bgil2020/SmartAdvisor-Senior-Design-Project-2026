@@ -19,6 +19,7 @@ try:
         INTENT_INFORMATIONAL_RAG,
         INTENT_CLARIFICATION,
         INTENT_UNSUPPORTED,
+        INTENT_GENERAL_CHAT,
     )
 except ImportError:
     from app.conversational.entity_extractor import extract_entities
@@ -39,6 +40,7 @@ except ImportError:
         INTENT_INFORMATIONAL_RAG,
         INTENT_CLARIFICATION,
         INTENT_UNSUPPORTED,
+        INTENT_GENERAL_CHAT,
     )
 
 # Constants for Disposition
@@ -47,6 +49,7 @@ DISPOSITION_CLARIFY = "clarify"
 DISPOSITION_RAG = "future_rag_candidate"
 DISPOSITION_ESCALATION = "advisor_escalation"
 DISPOSITION_UNSUPPORTED = "unsupported"
+DISPOSITION_GENERAL_CHAT = "general_chat"
 
 # Constants for Target Handlers
 HANDLER_COMPATIBILITY = "course_compatibility_engine"
@@ -54,6 +57,7 @@ HANDLER_SCHEDULING = "scheduling_engine"
 HANDLER_OVERRIDE = "online_override_eligibility_engine"
 HANDLER_RAG = "future_informational_rag"
 HANDLER_ADVISOR = "academic_advisor"
+HANDLER_GENERAL_CHAT = "general_llm_chat"
 HANDLER_NONE = "none"
 
 # Constants for Response Codes
@@ -63,6 +67,7 @@ CODE_MISSING_SECOND_COURSE = "MISSING_SECOND_COURSE"
 CODE_MISSING_SCHEDULE_DETAILS = "MISSING_SCHEDULE_DETAILS"
 CODE_AMBIGUOUS_REQUEST = "AMBIGUOUS_REQUEST"
 CODE_UNSUPPORTED_REQUEST = "UNSUPPORTED_REQUEST"
+CODE_GENERAL_CHAT = "GENERAL_CHAT_RESPONSE"
 CODE_FUTURE_RAG = "FUTURE_RAG_NOT_AVAILABLE"
 CODE_ADVISOR_ESCALATION = "ADVISOR_ESCALATION_REQUIRED"
 CODE_INVALID_DETAILS = "INVALID_OR_CONFLICTING_DETAILS"
@@ -103,6 +108,60 @@ def is_future_rag_candidate(message: str, extractor_result: dict) -> bool:
     if re.search(r'\b(grading|grade breakdown|attendance|late work|textbooks?|assignments?|exams?|office hours|instructor|learning outcomes?|syllabus)\b', msg):
         return True
     return False
+
+_ACADEMIC_OR_BOUNDARY_RE = re.compile(
+    r"\b(?:"
+    r"grade|grades|gpa|predict|register|enroll|enrollment|override|overrides|waive|waiver|"
+    r"prerequisite|prerequisites|prereq|prereqs|graduate|graduation|syllabus|syllabi|"
+    r"schedule|schedules|conflict|conflicts|overlap|overlaps|clash|clashes|"
+    r"compatibility|compatible|workload|risky|credit|credits|section|sections|crn|crns|"
+    r"course|courses|class|classes|semester|semesters|term|advisor|advising|"
+    r"major|minor|degree|tuition|financial\s+aid|scholarship|transcript|"
+    r"drop|withdraw|waitlist|professor|instructor|exam|exams|midterm|final|"
+    r"assignment|assignments|homework|textbook|textbooks|attendance|office\s+hours|"
+    r"help|check|compare|these|those|both|together|eligible|eligibility|fits?|"
+    r"online|in[- ]person|campus|catalog|policy"
+    r")\b",
+    re.I,
+)
+_FOLLOWUP_STARTER_RE = re.compile(
+    r"^\s*(?:(?:and|now)\s+)?(?:(?:what|how)\s+about(?!\s+(?:you|yourself)\b)|"
+    r"same\s+(?:for|with|as)|also\s+(?:for|about|check))\b",
+    re.I,
+)
+_GREETING_OR_CASUAL_RE = re.compile(
+    r"^\s*(?:"
+    r"(?:hi+|hey+|hello+|yo|howdy|hiya|sup|what'?s\s+up|good\s+(?:morning|afternoon|evening|day))"
+    r"|(?:(?:hey|hi|hello|yo)[\s,!.]*)?how\s+(?:are\s+(?:you|u|ya)|r\s+u|have\s+you\s+been|is\s+it\s+going|are\s+things)"
+    r"|(?:(?:hey|hi|hello|yo)[\s,!.]*)?how'?s\s+(?:it\s+going|everything|your\s+day)"
+    r"|(?:thank(?:\s+you|\s*s)?(?:\s+(?:so\s+much|a\s+lot|very\s+much))?|thx|ty|appreciate\s+it|appreciated)"
+    r"|(?:bye+|goodbye|see\s+(?:ya|you(?:\s+later)?)|talk\s+(?:to\s+you\s+)?later|take\s+care)"
+    r"|(?:who\s+are\s+you|what\s+are\s+you|what\s+can\s+you\s+(?:do|help\s+(?:me\s+)?with)|tell\s+me\s+about\s+yourself)"
+    r")\b",
+    re.I,
+)
+
+
+def is_general_chat_candidate(message: str, entities: dict) -> bool:
+    """Identify greetings, small talk, or non-academic questions safe for general LLM chat."""
+    intent = entities.get("intent")
+    if intent not in (INTENT_GENERAL_CHAT, INTENT_UNSUPPORTED, UNSUPPORTED_SCOPE, CLARIFICATION, INTENT_CLARIFICATION, None):
+        return False
+    if entities.get("course_codes") or entities.get("crns") or entities.get("section_identifiers"):
+        return False
+    msg = (message or "").strip()
+    if not msg:
+        return False
+    if _FOLLOWUP_STARTER_RE.match(msg):
+        return False
+    if _ACADEMIC_OR_BOUNDARY_RE.search(msg):
+        return False
+    if intent == INTENT_GENERAL_CHAT or intent in (INTENT_UNSUPPORTED, UNSUPPORTED_SCOPE):
+        return True
+    if _GREETING_OR_CASUAL_RE.match(msg):
+        return True
+    return len(re.findall(r"[a-z0-9]+", msg.lower())) >= 2
+
 
 def is_ambiguous_single_course_workload(message: str, entities: dict) -> bool:
     intent = entities.get("intent")
@@ -197,6 +256,24 @@ def build_conversation_response(message: str, parsed_result: Any = None) -> dict
             "safe_to_route": False,
             "future_rag_candidate": True,
             "reason": "Informational question identified for future RAG implementation."
+        }
+
+    # 3.5. General casual conversation & completely unrelated non-academic prompts
+    if is_general_chat_candidate(message, entities):
+        return {
+            "raw_message": message,
+            "disposition": DISPOSITION_GENERAL_CHAT,
+            "target_handler": HANDLER_GENERAL_CHAT,
+            "intent": intent,
+            "entities": entities,
+            "needs_clarification": False,
+            "missing_fields": [],
+            "validation_errors": validation_errors,
+            "response_code": CODE_GENERAL_CHAT,
+            "response_text": "Hello! I'm doing well and ready to help whenever you want to chat or check your courses.",
+            "safe_to_route": False,
+            "future_rag_candidate": False,
+            "reason": "Casual or non-academic prompt routed to general conversation responder.",
         }
 
     # 4. Clarification/missing required data

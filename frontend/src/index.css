@@ -328,6 +328,7 @@ body.resizing-col-active, body.resizing-col-active * {
 .assistant-response-meta { display: flex; justify-content: space-between; gap: .5rem; align-items: center; margin-bottom: .5rem; color: #64748b; font-size: .62rem; }
 .response-status { padding: .18rem .4rem; color: #334155; background: #f1f5f9; border-radius: 4px; font-weight: 800; }
 .response-engine_executed, .response-grounded_answer { color: #166534; background: #dcfce7; }
+.response-general_chat { color: #0369a1; background: #e0f2fe; }
 .response-clarification { color: #3730a3; background: #e0e7ff; }
 .response-escalation { color: #92400e; background: #fef3c7; }
 .response-context, .response-guidance, .response-fallback, .response-missing, .response-engine-result { margin-top: .55rem; padding: .5rem; border-radius: 6px; background: #f8fafc; font-size: .72rem; }

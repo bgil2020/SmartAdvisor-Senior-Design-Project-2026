@@ -47,10 +47,12 @@ try:
         DISPOSITION_ESCALATION,
         DISPOSITION_RAG,
         DISPOSITION_UNSUPPORTED,
+        DISPOSITION_GENERAL_CHAT,
         HANDLER_COMPATIBILITY,
         HANDLER_SCHEDULING,
         HANDLER_OVERRIDE,
     )
+    from backend.app.conversational.general_chat import generate_general_chat_reply
     from backend.app.conversational.intent_classifier import (
         COURSE_COMPATIBILITY,
         SCHEDULE_CONFLICT,
@@ -71,10 +73,12 @@ except ImportError:
         DISPOSITION_ESCALATION,
         DISPOSITION_RAG,
         DISPOSITION_UNSUPPORTED,
+        DISPOSITION_GENERAL_CHAT,
         HANDLER_COMPATIBILITY,
         HANDLER_SCHEDULING,
         HANDLER_OVERRIDE,
     )
+    from app.conversational.general_chat import generate_general_chat_reply
     from app.conversational.intent_classifier import (
         COURSE_COMPATIBILITY,
         SCHEDULE_CONFLICT,
@@ -140,6 +144,7 @@ class ConversationResponse(BaseModel):
         "engine_unavailable",
         "engine_error",
         "grounded_answer",
+        "general_chat",
         "acquisition_failed",
         "no_relevant_evidence",
     ]
@@ -635,7 +640,7 @@ def _handle_conversation(req: ConversationRequest):
                 response_text = rewritten_policy.get("response_text", response_text)
                 if rewritten_policy.get("entities", {}).get("course_codes"):
                     extracted_courses = rewritten_policy["entities"]["course_codes"]
-    if prior_question and (disposition == DISPOSITION_CLARIFY or effective_query == message):
+    if prior_question and disposition != DISPOSITION_GENERAL_CHAT and (disposition == DISPOSITION_CLARIFY or effective_query == message):
         followup_courses = _resolved_message_courses(
             message, extracted_courses, parser_source, attached_for_followup,
         )
@@ -657,6 +662,12 @@ def _handle_conversation(req: ConversationRequest):
         kwargs.setdefault("fallback_used", fallback_used)
         kwargs.setdefault("fallback_reason", fallback_reason)
         kwargs.setdefault("model_id", model_id)
+        if kwargs.get("status") == "general_chat":
+            kwargs.setdefault(
+                "disclaimer",
+                "General conversation response. Official FAU schedules, course requirements, and advising decisions require SmartAdvisor planning tools or an authorized advisor.",
+            )
+            return ConversationResponse(**kwargs)
         if kwargs.get("status") in {"grounded_answer", "acquisition_failed"} or kwargs.get("response_code", "").startswith("SOURCE_SCOPE"):
             kwargs.setdefault("disclaimer", "SmartAdvisor answers from the cited source evidence processed for this browser session. Verify important academic decisions with the official source or an advisor.")
             return ConversationResponse(**kwargs)
@@ -693,6 +704,27 @@ def _handle_conversation(req: ConversationRequest):
             safe_to_route=False,
             engine_executed=False,
             extracted_courses=extracted_courses,
+        )
+
+    # 1.5. Casual / off-topic general conversation via LLM (with warm fallback)
+    if disposition == DISPOSITION_GENERAL_CHAT:
+        progress("generation", "general_chat")
+        chat_reply = generate_general_chat_reply(message, history=req.conversation_history)
+        return _build_response(
+            status="general_chat",
+            raw_message=message,
+            disposition=disposition,
+            target_handler=target_handler,
+            response_code=response_code,
+            response_text=chat_reply.answer,
+            actionable_guidance=None,
+            safe_to_route=False,
+            engine_executed=False,
+            extracted_courses=[],
+            generation_source=chat_reply.generation_source,
+            model_id=chat_reply.model_id or model_id,
+            generation_fallback_used=chat_reply.fallback_used,
+            generation_fallback_reason=chat_reply.fallback_reason,
         )
 
     # 2. Source-grounded informational queries. Evidence remains browser-owned;
