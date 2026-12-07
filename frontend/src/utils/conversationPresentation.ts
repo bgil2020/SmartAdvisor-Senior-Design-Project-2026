@@ -71,7 +71,7 @@ export function quickPromptsForSelection(
     ];
   }
   const prompts = [
-    'Do these classes conflict?',
+    'Do these classes have a time conflict?',
     `Can I take ${courses[0]} and ${courses[1]} together?`,
   ];
   const firstSources = informationSources?.[normalizedCourse(courses[0])];

@@ -113,6 +113,25 @@ def test_planner_compatibility_compares_exact_syllabi_and_meeting_times(monkeypa
     assert generated["generation_source"] == "provider"
     assert "do not verify when shared topics are taught" in generated["response_text"]
 
+    def forbidden(*args, **kwargs):
+        raise AssertionError("This path should not call the model parser or fetch a syllabus")
+
+    monkeypatch.setattr(conversational_router, "parse_query", forbidden)
+    monkeypatch.setattr(conversational_router, "_acquire_source", forbidden)
+    for wording in ("Do these classes conflict?", "Do CAP4773 and MAP3305 have a time conflict?"):
+        schedule_only = client.post("/conversation", json={**payload, "message": wording}).json()
+        assert schedule_only["response_code"] == "SCHEDULE_CONFLICT_FOUND", schedule_only
+        assert schedule_only["parser_source"] == "deterministic"
+        assert not schedule_only["citations"]
+
+    monkeypatch.setattr(conversational_router, "get_live_scheduling_catalog", forbidden)
+    topics_only = client.post("/conversation", json={
+        **payload, "message": "Do the topics covered in CAP4773 and MAP3305 overlap?",
+    }).json()
+    assert topics_only["response_code"] == "PLANNER_COURSE_COMPARISON", topics_only
+    assert "Meeting times" not in topics_only["response_text"]
+    assert {source["course_code"] for source in topics_only["citations"]} == {"CAP4773", "MAP3305"}
+
 
 def test_advisor_escalation_does_not_execute_engine():
     """Requests requiring official university action are escalated without engine execution."""

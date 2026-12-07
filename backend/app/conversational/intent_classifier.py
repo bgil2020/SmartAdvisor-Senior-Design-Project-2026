@@ -9,6 +9,23 @@ ONLINE_OVERRIDE = "online_override_screening"
 CLARIFICATION = "clarification"
 UNSUPPORTED_SCOPE = "unsupported_scope"
 
+
+def asks_to_compare_course_topics(prompt: str) -> bool:
+    return bool(re.search(r"\b(?:compare|share|overlap(?:ping|s)?|in common)\b", prompt, re.I)
+                and re.search(r"\b(?:topics?|syllab(?:us|i)|course content|curricul(?:um|a))\b", prompt, re.I))
+
+
+def asks_about_meeting_conflict(prompt: str) -> bool:
+    return bool(re.fullmatch(
+        r"(?:do|does|would|will|can|could|are|is|check(?:\s+if)?)\b[^?!;]*"
+        r"\b(?:conflicts?|clash(?:es)?|overlaps?|same time|collide)\b[^?!;]*[?!]?",
+        prompt.strip(), re.I,
+    ) and not re.search(
+        r"\b(?:topics?|syllab(?:us|i)|content|assignments?|exams?|deadlines?|workload|difficulty|also|then)\b",
+        prompt, re.I,
+    ))
+
+
 # Rule precedence: Unsupported > Online Override > Alternative Section > Schedule Conflict > Course Compatibility
 # These are grouped by intent in order of priority.
 RULES = [
@@ -101,6 +118,10 @@ def classify_intent(prompt: str) -> Dict[str, Any]:
             selected_intent = intent
             selected_rules = matched_intents[intent]
             break
+
+    if selected_intent in (None, SCHEDULE_CONFLICT, COURSE_COMPATIBILITY) and asks_to_compare_course_topics(prompt):
+        selected_intent = COURSE_COMPATIBILITY
+        selected_rules = ["compatibility:topic_comparison"]
 
     # If no intent matched, it's a clarification
     if not selected_intent:

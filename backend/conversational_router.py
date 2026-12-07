@@ -60,6 +60,8 @@ try:
         COURSE_COMPATIBILITY,
         SCHEDULE_CONFLICT,
         ALTERNATIVE_SECTION,
+        asks_about_meeting_conflict,
+        asks_to_compare_course_topics,
     )
     from backend.app.conversational.hybrid_parser import parse_query
     from backend.app.conversational.explanation_contract import (
@@ -86,6 +88,8 @@ except ImportError:
         COURSE_COMPATIBILITY,
         SCHEDULE_CONFLICT,
         ALTERNATIVE_SECTION,
+        asks_about_meeting_conflict,
+        asks_to_compare_course_topics,
     )
     from app.conversational.hybrid_parser import parse_query
     from app.conversational.explanation_contract import (
@@ -566,7 +570,7 @@ def _resolved_message_courses(
     return grounded
 
 
-def _planner_course_comparison(req, courses, entities):
+def _planner_course_comparison(req, courses, entities, *, include_timing):
     attached = req.selected_sections or req.sections or []
     by_course = {}
     for item in attached:
@@ -596,15 +600,16 @@ def _planner_course_comparison(req, courses, entities):
                 "response_text": "Select sections from the same semester to compare their meeting times and syllabus topics."}
     term = next(iter(terms))
     schedule = {}
-    try:
-        catalog = get_live_scheduling_catalog(term, courses)
-        identifiers = [{"course": course, "section": section, "crn": crn}
-                       for course, (_, section, crn) in scopes.items()]
-        checked = evaluate_schedule_conflict(catalog, *identifiers, term=term)
-        if checked.get("success"):
-            schedule = checked
-    except (ValueError, RuntimeError):
-        pass
+    if include_timing:
+        try:
+            catalog = get_live_scheduling_catalog(term, courses)
+            identifiers = [{"course": course, "section": section, "crn": crn}
+                           for course, (_, section, crn) in scopes.items()]
+            checked = evaluate_schedule_conflict(catalog, *identifiers, term=term)
+            if checked.get("success"):
+                schedule = checked
+        except (ValueError, RuntimeError):
+            pass
 
     valid, evidence_errors = validate_session_records(req.session_evidence)
     records, acquired = [], []
@@ -638,9 +643,10 @@ def _planner_course_comparison(req, courses, entities):
     if schedule and not schedule.get("is_uncertain"):
         for row in (schedule["section_1"], schedule["section_2"]):
             timing += f" {row['course']} section {row['section']} meets {row['days']} {row['time']}." if row.get("days", "").strip() else ""
+    topics = f"Topics and topic timing\n{comparison.answer}"
     return {**base, "status": "grounded_answer" if comparison.sources else "engine_executed" if schedule else "engine_unavailable",
             "disposition": DISPOSITION_ROUTE_CORE, "response_code": "PLANNER_COURSE_COMPARISON",
-            "response_text": f"Topics and topic timing\n{comparison.answer}\n\nMeeting times\n{timing}",
+            "response_text": f"Meeting times\n{timing}\n\n{topics}" if include_timing else topics,
             "safe_to_route": True, "engine_executed": bool(schedule), "engine_result": schedule or None,
             "citations": comparison.sources, "acquired_evidence": acquired,
             "rag_executed": bool(comparison.sources), "generation_source": comparison.generation_source,
@@ -686,10 +692,17 @@ def _handle_conversation(req: ConversationRequest):
         targets = _resolved_message_courses(direct["course"], [], "deterministic", attached_for_followup)
 
     grade_threshold = asks_about_letter_grade_threshold(candidate)
-    policy_resp = build_conversation_response(candidate) if len(targets) == 1 or grade_threshold else {}
+    planner_request = req.use_live_schedule or req.selected_sections is not None
+    schedule_only = candidate == message and planner_request and asks_about_meeting_conflict(message)
+    topic_comparison = candidate == message and planner_request and asks_to_compare_course_topics(message)
+    policy_resp = build_conversation_response(candidate) if len(targets) == 1 or grade_threshold or schedule_only or topic_comparison else {}
     deterministic_rag = policy_resp.get("disposition") == DISPOSITION_RAG
+    direct_comparison = (
+        (schedule_only and policy_resp.get("intent") == SCHEDULE_CONFLICT)
+        or (topic_comparison and policy_resp.get("intent") == COURSE_COMPATIBILITY)
+    )
     selected_scope = _selected_source_context(attached_for_followup, targets, req.term) if deterministic_rag else None
-    if (grade_threshold and deterministic_rag) or (selected_scope and selected_scope["term_id"] and selected_scope["section"]):
+    if direct_comparison or (grade_threshold and deterministic_rag) or (selected_scope and selected_scope["term_id"] and selected_scope["section"]):
         effective_query = candidate
         llm_resolved = None
         progress("intent_parser", "deterministic")
@@ -1135,6 +1148,8 @@ def _handle_conversation(req: ConversationRequest):
 
     # 3. Allow structured context to fill missing message details (do not require text to repeat valid context)
     intent = policy_resp.get("intent")
+    if intent == SCHEDULE_CONFLICT and not req.sections and req.selected_sections:
+        req = req.model_copy(update={"sections": req.selected_sections})
     if intent == COURSE_COMPATIBILITY and len(req.selected_sections or req.sections or []) > 1:
         named_courses = _resolved_message_courses(
             message, extracted_courses, parser_source, req.selected_sections or req.sections,
@@ -1194,7 +1209,10 @@ def _handle_conversation(req: ConversationRequest):
         # A. Course Compatibility Engine Handoff
         if target_handler == HANDLER_COMPATIBILITY:
             if req.use_live_schedule or req.selected_sections is not None:
-                return _build_response(**_planner_course_comparison(req, extracted_courses, entities))
+                include_timing = not asks_to_compare_course_topics(message) or bool(re.search(
+                    r"\b(?:meeting times?|class times?|time conflicts?|schedule conflicts?|same time)\b", message, re.I,
+                ))
+                return _build_response(**_planner_course_comparison(req, extracted_courses, entities, include_timing=include_timing))
             # Check required student workload context
             missing_context = []
             if not req.student_id:

@@ -180,7 +180,7 @@ describe('Conversational Client Payload & State Handling', () => {
       { course: 'EGN 3343', section: '001', crn: '16828', term: 202608 },
     ];
     assert.deepStrictEqual(quickPromptsForSelection(selected), [
-      'Do these classes conflict?',
+      'Do these classes have a time conflict?',
       'Can I take CAP 4773 and EGN 3343 together?',
       'What topics are covered in CAP 4773?',
     ]);

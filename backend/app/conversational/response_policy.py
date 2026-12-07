@@ -9,7 +9,8 @@ try:
         ALTERNATIVE_SECTION,
         ONLINE_OVERRIDE,
         CLARIFICATION,
-        UNSUPPORTED_SCOPE
+        UNSUPPORTED_SCOPE,
+        asks_to_compare_course_topics,
     )
     from backend.app.conversational.parser_contract import (
         INTENT_COURSE_COMPATIBILITY,
@@ -30,7 +31,8 @@ except ImportError:
         ALTERNATIVE_SECTION,
         ONLINE_OVERRIDE,
         CLARIFICATION,
-        UNSUPPORTED_SCOPE
+        UNSUPPORTED_SCOPE,
+        asks_to_compare_course_topics,
     )
     from app.conversational.parser_contract import (
         INTENT_COURSE_COMPATIBILITY,
@@ -244,7 +246,8 @@ def build_conversation_response(message: str, parsed_result: Any = None) -> dict
         }
 
     # 3. Future informational RAG candidate
-    if is_future_rag_candidate(message, entities) or intent in (INTENT_INFORMATIONAL_RAG, "future_rag_candidate"):
+    topic_comparison = intent in (COURSE_COMPATIBILITY, INTENT_COURSE_COMPATIBILITY) and asks_to_compare_course_topics(message)
+    if not topic_comparison and (is_future_rag_candidate(message, entities) or intent == INTENT_INFORMATIONAL_RAG):
         return {
             "raw_message": message,
             "disposition": DISPOSITION_RAG,
