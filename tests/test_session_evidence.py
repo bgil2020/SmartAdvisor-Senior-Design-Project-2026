@@ -475,3 +475,43 @@ def test_conversation_exposes_final_and_probe_acquisition_statuses_separately(mo
     assert data["status"] == "acquisition_failed"
     assert data["acquisition"]["status"] == "course_identity_mismatch"
     assert data["acquisition"]["probe_status"] == "anonymous_full_document"
+
+
+def test_question_joins_inflight_prefetch_without_a_second_acquisition(monkeypatch):
+    from backend import source_cache
+
+    monkeypatch.setenv("SOURCE_PREFETCH_ENABLED", "true")
+    monkeypatch.setattr(source_cache, "_cache", source_cache.OrderedDict())
+    monkeypatch.setattr(source_cache, "_inflight", {})
+    key = ("syllabus", "COP4331", "202608", "002")
+    evidence = record()
+    acquisition_started = threading.Event()
+    joined = threading.Event()
+    release = threading.Event()
+    calls = []
+
+    def capture_progress(stage, outcome="started"):
+        if (stage, outcome) == ("source_queue", "joined"):
+            joined.set()
+
+    def acquire():
+        calls.append("acquire")
+        acquisition_started.set()
+        assert release.wait(5)
+        return {"status": "acquired", "record": evidence, "request_count": 1}
+
+    monkeypatch.setattr(source_cache, "progress", capture_progress)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        prefetch = pool.submit(source_cache.cached_source, key, acquire)
+        try:
+            assert acquisition_started.wait(5)
+            question = pool.submit(source_cache.cached_source, key, acquire)
+            assert joined.wait(5)
+        finally:
+            release.set()
+        assert prefetch.result(timeout=5)["request_count"] == 1
+        result = question.result(timeout=5)
+    assert calls == ["acquire"]
+    assert result["coalesced"] is True
+    assert result["application_acquisition_attempts"] == 0
+    assert source_cache.cached_source(key, acquire)["cache_hit"] is True

@@ -241,6 +241,13 @@ def _acquire_source(category, course, term=None, section=None):
     return cached_source(key, acquire) if _source_enabled(category) else acquire()
 
 
+def _log_source_progress(endpoint, request_id, stage, outcome, elapsed_ms):
+    get_api_logger().info("Conversation progress", extra={
+        "event": "conversation_progress", "method": "POST", "endpoint": endpoint,
+        "request_id": request_id, "stage": stage, "outcome": outcome, "elapsed_ms": elapsed_ms,
+    })
+
+
 @router.post("/conversation/prefetch")
 def prefetch_section(req: PrefetchSection):
     if not prefetch_enabled():
@@ -254,7 +261,22 @@ def prefetch_section(req: PrefetchSection):
         if _source_enabled("course_description") and catalog_mapping(course):
             outcomes["course_description"] = _acquire_source("course_description", course)["status"]
         if not foreground_active() and _source_enabled("syllabus") and syllabus_mapping(course, req.term, req.section):
-            outcomes["syllabus"] = _acquire_source("syllabus", course, req.term, req.section)["status"]
+            request_id = uuid4().hex
+            started = monotonic()
+            endpoint = "/conversation/prefetch"
+            _log_source_progress(endpoint, request_id, "syllabus_prefetch", "started", 0)
+            try:
+                outcome = _acquire_source("syllabus", course, req.term, req.section)
+            except Exception:
+                _log_source_progress(endpoint, request_id, "syllabus_prefetch", "error",
+                                     round((monotonic() - started) * 1000))
+                raise
+            outcomes["syllabus"] = outcome["status"]
+            _log_source_progress(
+                endpoint, request_id, "syllabus_prefetch",
+                "cache_hit" if outcome.get("cache_hit") else outcome["status"],
+                round((monotonic() - started) * 1000),
+            )
         return {"status": "complete", "sources": outcomes}
     except RuntimeError:
         return {"status": "unavailable"}
@@ -275,10 +297,7 @@ async def stream_conversation(req: ConversationRequest):
         def emit(stage, outcome, now):
             event = {"type": "progress", "request_id": request_id, "stage": stage,
                      "outcome": outcome, "elapsed_ms": round((now - started) * 1000)}
-            get_api_logger().info("Conversation progress", extra={
-                "event": "conversation_progress", "method": "POST", "endpoint": "/conversation/stream",
-                "request_id": request_id, "stage": stage, "outcome": outcome, "elapsed_ms": event["elapsed_ms"],
-            })
+            _log_source_progress("/conversation/stream", request_id, stage, outcome, event["elapsed_ms"])
             loop.call_soon_threadsafe(events.put_nowait, event)
 
         token = progress_sink.set(emit)
