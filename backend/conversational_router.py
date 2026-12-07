@@ -480,7 +480,8 @@ def _match_selected_courses_in_message(message: str, attached: list[Any] | None)
 
 
 _FOLLOWUP_PHRASE = re.compile(
-    r"^\s*(?:and\s+)?(?:(?:what|how)\s+about|same\s+(?:for|with)|also\s+(?:for|about|check))\b",
+    r"^\s*(?:(?:and|now)\s+)?(?:(?:what|how)\s+about|same\s+(?:for|with|as)|also\s+(?:for|about|check)|for)\b"
+    r"|^\s*(?:and|now)\s+[a-z0-9]{2,10}[?!.]?\s*$",
     re.I,
 )
 
@@ -571,7 +572,16 @@ def _handle_conversation(req: ConversationRequest):
     llm_resolved = getattr(parsed_result, "resolved_query", None)
     if parser_source == "llm" and llm_resolved:
         effective_query = llm_resolved
-    elif _FOLLOWUP_PHRASE.match(message) and req.conversation_history:
+        if disposition == DISPOSITION_CLARIFY:
+            rewritten_policy = build_conversation_response(effective_query)
+            if rewritten_policy.get("disposition") != DISPOSITION_CLARIFY:
+                disposition = rewritten_policy.get("disposition")
+                target_handler = rewritten_policy.get("target_handler")
+                response_code = rewritten_policy.get("response_code", response_code)
+                response_text = rewritten_policy.get("response_text", response_text)
+                if rewritten_policy.get("entities", {}).get("course_codes"):
+                    extracted_courses = rewritten_policy["entities"]["course_codes"]
+    if (disposition == DISPOSITION_CLARIFY or effective_query == message) and _FOLLOWUP_PHRASE.match(message) and req.conversation_history:
         attached_for_followup = req.selected_sections or req.sections or []
         followup_courses = _resolved_message_courses(
             message, extracted_courses, parser_source, attached_for_followup,

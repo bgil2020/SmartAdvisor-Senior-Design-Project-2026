@@ -1210,6 +1210,28 @@ def test_followup_questions_work_via_llm_and_deterministic_fallback(monkeypatch)
     assert llm_no_rewrite["source_scope"]["course_code"] == "CAP4773"
     assert "classification, clustering" in llm_no_rewrite["response_text"]
 
+    # 1c) LLM sets intent="clarification"/is_uncertain=True alongside resolved_query -> still resolves follow-up!
+    for bad_resolved in ("What topics are covered in CAP4773?", "What about CAP4773?"):
+        monkeypatch.setattr(conversational_router, "parse_query", lambda message, context=None, _rq=bad_resolved: CanonicalParsingResult(
+            raw_message=message,
+            intent="clarification",
+            course_codes=["CAP4773"],
+            resolved_query=_rq,
+            parser_source="llm",
+            is_uncertain=True,
+            needs_clarification=True,
+        ))
+        clarify_followup = client.post("/conversation", json={
+            "message": "and what about cap?",
+            "selected_sections": selected,
+            "session_evidence": [map_record, cap_record],
+            "session_context": {"course_code": "MAP3305", "term_id": "202701", "section": "001"},
+            "conversation_history": history,
+        }).json()
+        assert clarify_followup["status"] == "grounded_answer", (bad_resolved, clarify_followup)
+        assert clarify_followup["source_scope"]["course_code"] == "CAP4773"
+        assert "classification, clustering" in clarify_followup["response_text"]
+
     # 2) Even if Gemini falls back to deterministic due to ServerError, follow-up still resolves CAP4773
     monkeypatch.setattr(conversational_router, "parse_query", lambda message, context=None: CanonicalParsingResult(
         raw_message=message,
