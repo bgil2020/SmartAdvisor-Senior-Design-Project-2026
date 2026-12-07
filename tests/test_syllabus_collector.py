@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from copy import deepcopy
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock
 
 import httpx
 import pytest
@@ -18,6 +20,36 @@ from backend.syllabi.storage import accept_batch, rollback_accepted, validate_ba
 from scripts.syllabus_browser_collect import classify_response_role
 
 FIXTURES = Path(__file__).parent / "syllabi" / "fixtures"
+
+
+def test_warm_chromium_reuses_process_and_closes_each_context(monkeypatch, tmp_path):
+    from playwright import sync_api
+    from backend.syllabi import playwright_driver
+
+    executable = tmp_path / "chromium"
+    first_context, second_context = Mock(), Mock()
+    browser = Mock()
+    browser.is_connected.return_value = True
+    browser.new_context.side_effect = [first_context, second_context]
+    manager = Mock()
+    manager.start.return_value.chromium.launch.return_value = browser
+    monkeypatch.setattr(sync_api, "sync_playwright", lambda: manager)
+    monkeypatch.setattr(playwright_driver, "_worker_browser", SimpleNamespace())
+    monkeypatch.setattr(playwright_driver, "resolve_browser_executable", lambda *args, **kwargs:
+                        playwright_driver.ResolvedBrowserExecutable(executable, "fixture"))
+
+    for document_id in ("first", "second"):
+        session = playwright_driver.PlaywrightSession(
+            document_id=document_id, readiness_text="Course Evaluation Method",
+            visible=False, deadline_seconds=1, reuse_browser=True,
+        )
+        session.close()
+
+    manager.start.assert_called_once()
+    manager.start.return_value.chromium.launch.assert_called_once_with(executable_path=str(executable), headless=True)
+    first_context.close.assert_called_once()
+    second_context.close.assert_called_once()
+    browser.close.assert_not_called()
 
 
 def test_linux_acquisition_uses_playwright_managed_browser(tmp_path):

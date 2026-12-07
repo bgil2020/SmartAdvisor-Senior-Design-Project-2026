@@ -1,8 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-Xvfb "${DISPLAY}" -screen 0 1280x720x24 -nolisten tcp -noreset &
-xvfb_pid=$!
+browser_mode="${ACQUISITION_BROWSER_MODE:-headed}"
+if [[ "${browser_mode,,}" != "headless" || "${RENDER_STARTUP_BROWSER_SMOKE:-false}" == "true" ]]; then
+  Xvfb "${DISPLAY}" -screen 0 1280x720x24 -nolisten tcp -noreset &
+  xvfb_pid=$!
+fi
 cleanup() {
   kill "${app_pid:-}" 2>/dev/null || true
   kill "${xvfb_pid}" 2>/dev/null || true

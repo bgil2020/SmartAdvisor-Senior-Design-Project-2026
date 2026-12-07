@@ -4,6 +4,7 @@ from __future__ import annotations
 import os
 import platform
 import time
+import threading
 from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
@@ -70,29 +71,72 @@ def classify_response_role(url: str, status: int, resource_type: str, document_i
     return "other"
 
 
+_worker_browser = threading.local()
+
+
+def _stop_browser(playwright, browser) -> None:
+    try:
+        browser.close()
+    finally:
+        playwright.stop()
+
+
+def acquisition_browser_mode() -> str:
+    return os.getenv("ACQUISITION_BROWSER_MODE", "").strip().casefold()
+
+
+def _open_browser(sync_playwright, chrome, visible, reuse):
+    config = (chrome, os.getenv("ACQUISITION_CHROME_PATH"), visible)
+    previous = getattr(_worker_browser, "instance", None) if reuse else None
+    if previous:
+        old_config, old_pw, old_browser, source = previous
+        if old_config == config and old_browser.is_connected():
+            progress("syllabus_browser", "reusing_chromium")
+            return old_pw, old_browser, source
+        _worker_browser.instance = None
+        _stop_browser(old_pw, old_browser)
+    progress("syllabus_browser", "starting_playwright")
+    playwright = sync_playwright().start()
+    try:
+        resolved = resolve_browser_executable(playwright.chromium.executable_path, explicit_path=chrome)
+        progress("syllabus_browser", "launching_chromium")
+        browser = playwright.chromium.launch(executable_path=str(resolved.path), headless=not visible)
+    except BaseException:
+        playwright.stop()
+        raise
+    if reuse:
+        _worker_browser.instance = (config, playwright, browser, resolved.source)
+    return playwright, browser, resolved.source
+
+
 class PlaywrightSession:
     """One fresh nonpersistent browser context with a single shared deadline."""
 
-    def __init__(self, *, chrome: Path | None = None, document_id: str, readiness_text: str, visible: bool, deadline_seconds: float):
+    def __init__(self, *, chrome: Path | None = None, document_id: str, readiness_text: str, visible: bool, deadline_seconds: float, reuse_browser: bool = False):
         try:
             from playwright.sync_api import sync_playwright
         except ImportError as exc:
             raise RuntimeError("Install the optional Python playwright package before browser collection") from exc
         if deadline_seconds <= 0:
             raise ValueError("Browser deadline must be positive")
-        progress("syllabus_browser", "starting_playwright")
-        self._pw = sync_playwright().start()
+        self._reuse_browser = reuse_browser
+        self._pw, self._browser, self.browser_executable_source = _open_browser(
+            sync_playwright, chrome, visible, reuse_browser,
+        )
+        self._context = None
         try:
-            resolved = resolve_browser_executable(self._pw.chromium.executable_path, explicit_path=chrome)
-            self.browser_executable_source = resolved.source
-            progress("syllabus_browser", "launching_chromium")
-            self._browser = self._pw.chromium.launch(executable_path=str(resolved.path), headless=not visible)
+            progress("syllabus_browser", "creating_context")
+            self._context = self._browser.new_context()
+            self._page = self._context.new_page()
         except BaseException:
-            self._pw.stop()
+            try:
+                if self._context is not None:
+                    self._context.close()
+            finally:
+                if reuse_browser:
+                    _worker_browser.instance = None
+                _stop_browser(self._pw, self._browser)
             raise
-        progress("syllabus_browser", "creating_context")
-        self._context = self._browser.new_context()
-        self._page = self._context.new_page()
         self._document_id = document_id
         self._readiness_text = readiness_text
         self._deadline_seconds = deadline_seconds
@@ -173,8 +217,11 @@ class PlaywrightSession:
         self._closed = True
         try:
             self._context.close()
+        except BaseException:
+            if self._reuse_browser:
+                _worker_browser.instance = None
+                _stop_browser(self._pw, self._browser)
+            raise
         finally:
-            try:
-                self._browser.close()
-            finally:
-                self._pw.stop()
+            if not self._reuse_browser:
+                _stop_browser(self._pw, self._browser)

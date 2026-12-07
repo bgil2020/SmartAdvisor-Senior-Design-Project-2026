@@ -1,4 +1,4 @@
-"""Explicit headed Chromium acquisition runtime for exact approved mappings."""
+"""Explicit Chromium acquisition runtime for exact approved mappings."""
 from __future__ import annotations
 
 import json
@@ -7,7 +7,8 @@ import re
 from urllib.parse import urlsplit
 import threading
 import time
-from concurrent.futures import Future
+from concurrent.futures import Future, ThreadPoolExecutor
+from contextvars import copy_context
 from pathlib import Path
 from typing import Any
 
@@ -18,7 +19,7 @@ from backend.session_evidence import attach_provenance
 from backend.source_cache import current_acquisition_cancelled
 from .parser import SyllabusParseError, parse_rendered_syllabus
 from .browser_probe import BrowserProbeLimits, probe_browser_session
-from .playwright_driver import BrowserExecutableConfigurationError, PlaywrightSession
+from .playwright_driver import BrowserExecutableConfigurationError, PlaywrightSession, acquisition_browser_mode
 from .discovery import discover_exact_syllabus
 from .banner_lookup import resolve_banner_syllabus
 from .storage import validate_record
@@ -26,6 +27,7 @@ from .storage import validate_record
 ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_MANIFEST = ROOT / "data" / "syllabi" / "sample-manifest.json"
 _browser_slot = threading.BoundedSemaphore(1)
+_browser_worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="syllabus-browser")
 _inflight_lock = threading.Lock()
 _inflight: dict[tuple[str, str, str, str | None], Future] = {}
 
@@ -41,7 +43,7 @@ def acquire_exact_syllabus(course_code: str, term_id: str, section: str, *, crn:
     """Acquire an exact syllabus using a tracked or exactly discovered identity."""
     if os.getenv("SYLLABUS_ACQUISITION_ENABLED", "false").casefold() != "true":
         return {"status": "disabled", "record": None, "duration_ms": 0, "cleanup": "not_started"}
-    if os.getenv("ACQUISITION_BROWSER_MODE", "").casefold() != "headed":
+    if acquisition_browser_mode() not in {"headed", "headless"}:
         return {"status": "headed_mode_not_selected", "record": None, "duration_ms": 0, "cleanup": "not_started"}
     key = (course_code.replace(" ", "").upper(), str(term_id), str(section))
     banner_crn = crn if os.getenv("SYLLABUS_BANNER_LOOKUP_ENABLED", "false").casefold() == "true" else None
@@ -147,45 +149,55 @@ def _run_mapping(mapping: dict[str, Any]) -> dict[str, Any]:
             "duration_ms": round((time.monotonic() - started) * 1000), "cleanup": "not_started",
         }
     try:
-        progress("syllabus_fetch")
-        session = PlaywrightSession(
-            document_id=str(mapping["source_document_id"]),
-            readiness_text=readiness_text,
-            visible=True,
-            deadline_seconds=timeout_seconds,
-        )
-        probe = probe_browser_session(
-            session,
-            mapping["view_url"],
-            limits=BrowserProbeLimits(max_rendered_html_bytes=maximum_html_bytes),
-        )
-        probe_status = str(probe.get("status", "incomplete_extraction"))
-        observations = {
-            **{key: value for key, value in probe.items() if key != "status"},
-            "probe_status": probe_status,
-            "cleanup": "completed",
-        }
-        if current_acquisition_cancelled():
-            return {**observations, "status": "prefetch_preempted", "record": None, "request_count": probe["logical_navigations"], "duration_ms": round((time.monotonic() - started) * 1000)}
-        if probe_status != "anonymous_full_document":
-            return {**observations, "status": probe_status, "record": None, "request_count": probe["logical_navigations"], "duration_ms": round((time.monotonic() - started) * 1000)}
-        progress("source_validation")
-        final_url = session.final_url
-        if not mapping["source_document_id"]:
-            target = urlsplit(final_url)
-            document = re.fullmatch(r"/(?:en-US/)?doc/([A-Za-z0-9_-]+)(?:/[^/]+)?", target.path)
-            if target.scheme != "https" or target.netloc != "fau.simplesyllabus.com" or not document:
-                return {**observations, "status": "banner_redirect_rejected", "record": None,
-                        "request_count": probe["logical_navigations"],
-                        "duration_ms": round((time.monotonic() - started) * 1000)}
-            mapping = {**mapping, "source_document_id": document.group(1)}
-            final_url = f"https://fau.simplesyllabus.com{target.path}?mode=view"
-        candidate_status, record = _parse_and_validate_candidate(session.last_html, mapping, final_url)
-        if candidate_status != "acquired":
-            return {**observations, "status": candidate_status, "record": None, "request_count": probe["logical_navigations"], "duration_ms": round((time.monotonic() - started) * 1000)}
-        return {**observations, "status": "acquired", "record": attach_provenance(record), "request_count": probe["logical_navigations"], "duration_ms": round((time.monotonic() - started) * 1000)}
+        if os.getenv("ACQUISITION_REUSE_BROWSER", "").strip().casefold() == "true":
+            return _browser_worker.submit(
+                copy_context().run, _read_mapping, mapping, timeout_seconds, maximum_html_bytes, readiness_text, started,
+                reuse_browser=True,
+            ).result()
+        return _read_mapping(mapping, timeout_seconds, maximum_html_bytes, readiness_text, started)
     finally:
         _browser_slot.release()
+
+
+def _read_mapping(mapping, timeout_seconds, maximum_html_bytes, readiness_text, started, *, reuse_browser=False):
+    progress("syllabus_fetch")
+    session = PlaywrightSession(
+        document_id=str(mapping["source_document_id"]),
+        readiness_text=readiness_text,
+        visible=acquisition_browser_mode() != "headless",
+        deadline_seconds=timeout_seconds,
+        **({"reuse_browser": True} if reuse_browser else {}),
+    )
+    probe = probe_browser_session(
+        session,
+        mapping["view_url"],
+        limits=BrowserProbeLimits(max_rendered_html_bytes=maximum_html_bytes),
+    )
+    probe_status = str(probe.get("status", "incomplete_extraction"))
+    observations = {
+        **{key: value for key, value in probe.items() if key != "status"},
+        "probe_status": probe_status,
+        "cleanup": "completed",
+    }
+    if current_acquisition_cancelled():
+        return {**observations, "status": "prefetch_preempted", "record": None, "request_count": probe["logical_navigations"], "duration_ms": round((time.monotonic() - started) * 1000)}
+    if probe_status != "anonymous_full_document":
+        return {**observations, "status": probe_status, "record": None, "request_count": probe["logical_navigations"], "duration_ms": round((time.monotonic() - started) * 1000)}
+    progress("source_validation")
+    final_url = session.final_url
+    if not mapping["source_document_id"]:
+        target = urlsplit(final_url)
+        document = re.fullmatch(r"/(?:en-US/)?doc/([A-Za-z0-9_-]+)(?:/[^/]+)?", target.path)
+        if target.scheme != "https" or target.netloc != "fau.simplesyllabus.com" or not document:
+            return {**observations, "status": "banner_redirect_rejected", "record": None,
+                    "request_count": probe["logical_navigations"],
+                    "duration_ms": round((time.monotonic() - started) * 1000)}
+        mapping = {**mapping, "source_document_id": document.group(1)}
+        final_url = f"https://fau.simplesyllabus.com{target.path}?mode=view"
+    candidate_status, record = _parse_and_validate_candidate(session.last_html, mapping, final_url)
+    if candidate_status != "acquired":
+        return {**observations, "status": candidate_status, "record": None, "request_count": probe["logical_navigations"], "duration_ms": round((time.monotonic() - started) * 1000)}
+    return {**observations, "status": "acquired", "record": attach_provenance(record), "request_count": probe["logical_navigations"], "duration_ms": round((time.monotonic() - started) * 1000)}
 
 
 def _parse_and_validate_candidate(html: str, mapping: dict[str, Any], source_url: str) -> tuple[str, dict[str, Any] | None]:

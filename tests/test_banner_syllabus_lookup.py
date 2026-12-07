@@ -87,7 +87,8 @@ def test_banner_resolver_is_scoped_and_bounded(tab, redirect, status, count):
     ("fau.simplesyllabus.com", True),
     ("untrusted.example", False),
 ])
-def test_conversation_uses_banner_and_cites_final_validated_document(monkeypatch, final_host, prefetch):
+@pytest.mark.parametrize("browser_mode", ["headed", "headless"])
+def test_conversation_uses_banner_and_cites_final_validated_document(monkeypatch, final_host, prefetch, browser_mode):
     from fastapi.testclient import TestClient
 
     from backend import source_cache
@@ -96,11 +97,12 @@ def test_conversation_uses_banner_and_cites_final_validated_document(monkeypatch
 
     for name, value in {
         "SYLLABUS_BANNER_LOOKUP_ENABLED": "true", "SYLLABUS_ACQUISITION_ENABLED": "true",
-        "ACQUISITION_BROWSER_MODE": "headed", "SYLLABUS_AUTO_DISCOVERY_ENABLED": "false",
+        "ACQUISITION_BROWSER_MODE": browser_mode, "SYLLABUS_AUTO_DISCOVERY_ENABLED": "false",
         "CONVERSATIONAL_PARSER_MODE": "deterministic", "RAG_GENERATION_MODE": "fallback",
         "SESSION_EVIDENCE_SIGNING_KEY": "offline-banner-fixture-signing-key-only",
     }.items():
         monkeypatch.setenv(name, value)
+    monkeypatch.setenv("ACQUISITION_REUSE_BROWSER", str(browser_mode == "headless").lower())
     monkeypatch.setenv("SOURCE_PREFETCH_ENABLED", str(prefetch).lower())
     monkeypatch.setattr(source_cache, "_cache", source_cache.OrderedDict())
     session = Session()
@@ -118,6 +120,8 @@ def test_conversation_uses_banner_and_cites_final_validated_document(monkeypatch
 
         def __init__(self, **options):
             assert options["document_id"] == ""
+            assert options["visible"] == (browser_mode == "headed")
+            assert options.get("reuse_browser", False) == (browser_mode == "headless")
 
     def probe(browser, url, *, limits):
         assert url == HANDOFF

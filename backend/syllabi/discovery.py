@@ -14,7 +14,7 @@ from urllib.parse import unquote, urljoin, urlparse, urlunparse
 from backend.course_descriptions.models import normalize_course_code
 from backend.conversation_progress import progress
 from backend.source_cache import AcquisitionCancelled, current_acquisition_cancelled
-from .playwright_driver import resolve_browser_executable
+from .playwright_driver import resolve_browser_executable, acquisition_browser_mode
 
 LIBRARY_URL = "https://fau.simplesyllabus.com/en-US/syllabus-library"
 ALLOWED_HOST = "fau.simplesyllabus.com"
@@ -538,7 +538,7 @@ def discover_exact_syllabus(
     session = None
     try:
         progress("library_search", "opening_library")
-        session = session_factory(visible=True, limits=limits)
+        session = session_factory(visible=acquisition_browser_mode() != "headless", limits=limits)
         result = session.search(
             display_course_code(course_code), term_name=term_name,
             section=str(section).strip().upper(), matches=candidates,

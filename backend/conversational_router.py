@@ -21,6 +21,7 @@ from backend.app.conversational.entity_extractor import extract_course_codes
 from backend.rag.grade_relationships import requested_letter_grade
 from backend.rag.service import answer_information_records
 from backend.course_descriptions.runtime import acquire_exact_course_description, _mapping as catalog_mapping
+from backend.syllabi.playwright_driver import acquisition_browser_mode
 from backend.syllabi.runtime import acquire_exact_syllabus, _mapping as syllabus_mapping
 from backend.course_data.scheduling_adapter import get_live_scheduling_catalog
 from backend.logging_config import get_api_logger
@@ -259,7 +260,7 @@ def _source_enabled(category: str) -> bool:
         return os.getenv("CATALOG_ACQUISITION_ENABLED", "").lower() == "true"
     return (
         os.getenv("SYLLABUS_ACQUISITION_ENABLED", "").lower() == "true"
-        and os.getenv("ACQUISITION_BROWSER_MODE", "").lower() == "headed"
+        and acquisition_browser_mode() in {"headed", "headless"}
     )
 
 
