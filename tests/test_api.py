@@ -160,6 +160,16 @@ def test_planner_chat_conflict_uses_scoped_banner_rows(monkeypatch):
     assert result["response_code"] == "SCHEDULE_CONFLICT_FOUND"
     assert result["engine_executed"] is True
 
+    third = {"course": "CDA4240C", "crn": "91003", "section": "001", "term": "202701"}
+    larger_schedule = {**payload, "sections": [*payload["sections"], third]}
+    unclear = client.post("/conversation", json=larger_schedule).json()
+    assert unclear["status"] == "clarification"
+    assert "Which two" in unclear["response_text"]
+    named = client.post("/conversation", json={
+        **larger_schedule, "message": "Do CAP 4773 and MAP 3305 conflict?",
+    }).json()
+    assert named["response_code"] == "SCHEDULE_CONFLICT_FOUND"
+
     monkeypatch.setattr(scheduling_adapter, "get_semester_courses", lambda term, codes: {
         code: {"stale": True, "sections": []} for code in codes
     })

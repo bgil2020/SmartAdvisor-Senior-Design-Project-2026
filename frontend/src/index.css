@@ -466,3 +466,30 @@ code {
   padding: 4px 8px;
   background: var(--code-bg);
 }
+
+.planning-search-more {
+  margin-block: .85rem;
+  border: 1px solid #e2e8f0;
+  border-radius: .65rem;
+  background: #f8fafc;
+}
+.planning-search-more summary {
+  padding: .7rem .8rem;
+  color: #1e40af;
+  font-size: .85rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+.planning-search-fields { padding: 0 .8rem .8rem; }
+.planning-search-fields .planning-quick-select { margin: .35rem 0 .75rem; }
+#course-picker:focus { outline: 2px solid #93c5fd; outline-offset: 2px; }
+.chat-course-picker-link {
+  display: inline-block;
+  margin-block: .35rem;
+  padding: .4rem .65rem;
+  border: 1px solid #bfdbfe;
+  border-radius: .45rem;
+  color: #1e40af;
+  background: #eff6ff;
+  font-weight: 650;
+}

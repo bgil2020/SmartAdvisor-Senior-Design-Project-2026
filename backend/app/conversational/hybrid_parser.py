@@ -126,9 +126,9 @@ class HybridConversationalParser:
             return fallback_res
 
         # Attempt Gemini structured parsing
-        parser = self.gemini_parser or GeminiStructuredParser(model_name=model_name)
         start_time = time.time()
         try:
+            parser = self.gemini_parser or GeminiStructuredParser(model_name=model_name)
             llm_result = parser.parse(message, context=context)
             duration_ms = (time.time() - start_time) * 1000
             logger.info("Gemini structured parsing succeeded in %.1f ms (model=%s)", duration_ms, model_name)

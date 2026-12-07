@@ -133,7 +133,7 @@ def test_syllabus_content_question_asks_for_missing_term_and_section(monkeypatch
     assert data["response_code"] == "SOURCE_SCOPE_INCOMPLETE"
     assert data["source_scope"] == {"course_code": "EGN3343", "term_id": None, "section": None}
     assert data["missing_context"] == ["term_id", "section"]
-    assert "semester" in data["response_text"] and "section number" in data["response_text"]
+    assert "semester" in data["response_text"] and "planner" in data["response_text"]
 
 
 def test_selected_section_supplies_exact_syllabus_scope(monkeypatch):
@@ -465,3 +465,24 @@ def test_full_typed_scope_reaches_mapped_syllabus_without_clarification(monkeypa
     assert response["status"] != "clarification"
     assert response["source_scope"] == {"course_code": "MAP3305", "term_id": "202608", "section": "003"}
     assert response["missing_context"] == []
+
+
+def test_hybrid_parser_cannot_pick_an_unnamed_course_from_the_planner(monkeypatch):
+    from backend import conversational_router
+    from backend.app.conversational.parser_contract import CanonicalParsingResult
+
+    monkeypatch.setattr(conversational_router, "parse_query", lambda message, **kwargs: CanonicalParsingResult(
+        raw_message=message, intent="future_rag_candidate", parser_source="llm", course_codes=["CAP4773"],
+    ))
+    response = client.post("/conversation", json={
+        "message": "Whats the garding in the sylabus?",
+        "selected_sections": [
+            {"course": "CAP4773", "term": "202608", "section": "001"},
+            {"course": "MAP3305", "term": "202608", "section": "003"},
+        ],
+    }).json()
+    assert response["parser_source"] == "llm"
+    assert response["response_code"] == "SOURCE_SCOPE_AMBIGUOUS"
+    assert "Which selected course" in response["response_text"]
+    assert response["missing_context"] == ["course_code"]
+    assert not response.get("acquisition")

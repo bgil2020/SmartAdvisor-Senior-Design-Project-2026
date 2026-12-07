@@ -96,7 +96,10 @@ function AssistantResponse({ entry, isLatest }: { entry: TranscriptEntry; isLate
       {response.citations && response.citations.length > 0 && <SourceCitations citations={response.citations} />}
       {response.actionable_guidance && <div className="response-guidance"><strong>Guidance:</strong> {response.actionable_guidance}</div>}
       {response.generation_fallback_used && <div className="response-fallback">A generated summary was unavailable, so the relevant validated source excerpts are shown directly.</div>}
-      {response.missing_context.length > 0 && <div className="response-missing"><strong>Missing information:</strong> {response.missing_context.map(missingContextLabel).join(', ')}</div>}
+      {isLatest && ['SOURCE_SCOPE_AMBIGUOUS', 'SOURCE_SCOPE_INCOMPLETE', 'SOURCE_SCOPE_NEEDS_PLANNER_SECTION'].includes(response.response_code)
+        && <a className="chat-course-picker-link" href="#course-picker">Go to course picker</a>}
+      {response.missing_context.length > 0 && !response.response_code.startsWith('SOURCE_SCOPE_')
+        && <div className="response-missing"><strong>Missing information:</strong> {response.missing_context.map(missingContextLabel).join(', ')}</div>}
       {response.engine_executed && response.engine_result && (
         <div className="response-engine-result">
           {response.engine_result.assessment != null && <p><strong>Assessment:</strong> {String(response.engine_result.assessment)}</p>}

@@ -146,13 +146,12 @@ export function CoursePlanningWorkspace({
 
   return (
     <div className={`planning-workspace ${compact ? 'planning-workspace-compact' : ''}`}>
-      <section className="planning-card" aria-labelledby="course-selection-heading">
+      <section id="course-picker" tabIndex={-1} className="planning-card" aria-labelledby="course-selection-heading">
         <div className="planning-heading-row">
           <div>
             <h2 id="course-selection-heading">{headingPrefix}Course &amp; Section Search</h2>
-            <p>Choose an actual catalog section before adding it to the shared planning schedule.</p>
+            <p>Choose a semester, find a course, then add a section to your plan.</p>
           </div>
-          <span className="planning-count">{courses.length || 0} suggested courses</span>
         </div>
 {semestersError && (
   <div className="planning-alert planning-alert-error">
@@ -178,55 +177,6 @@ export function CoursePlanningWorkspace({
   </select>
 </label>
 
-<p style={{ fontSize: '0.75rem', marginBottom: '12px' }}>
-  Section information is retrieved from FAU Banner
-  for the selected semester.
-</p>
-        <h3>Search for any course</h3>
-        <label className="planning-label">
-          Search subject by name or code
-          <input
-            className="planning-control"
-            value={subjectSearch}
-            onChange={(event) => setSubjectSearch(event.target.value)}
-            placeholder="e.g. Computer or COP"
-            maxLength={50}
-            disabled={!selectedTerm || loadingSubjects}
-          />
-        </label>
-        <div className="planning-quick-select">
-          <button type="button" onClick={searchSubjects}
-            disabled={!selectedTerm || loadingSubjects || subjectSearch.trim().length < 2}>
-            {loadingSubjects ? 'Searching...' : 'Search subjects'}
-          </button>
-        </div>
-        {subjectError && <div className="planning-alert planning-alert-error" role="alert">{subjectError}</div>}
-        {subjects.length === 10 && <p>Showing up to 10 matches. Refine your search for other subjects.</p>}
-        <label className="planning-label">
-          Select subject
-          <select className="planning-control" value={subjectCode}
-            onChange={(event) => setSubjectCode(event.target.value)}
-            disabled={!selectedTerm || subjects.length === 0 || loadingSubjects}>
-            <option value="">-- Select a Subject --</option>
-            {subjects.map((subject) => (
-              <option key={subject.code} value={subject.code}>{subject.description}</option>
-            ))}
-          </select>
-        </label>
-        <label className="planning-label">
-          Course number (include any letter suffix)
-          <input className="planning-control" value={courseNumber}
-            onChange={(event) => setCourseNumber(event.target.value.toUpperCase())}
-            placeholder="e.g. 3530C" maxLength={5} disabled={!selectedTerm} />
-        </label>
-        <div className="planning-quick-select">
-          <button type="button"
-            disabled={!selectedTerm || !subjectCode || !validCourseNumber || loadingSubjects || loadingSections}
-            onClick={() => onSelectCourse(`${subjectCode} ${courseNumber.trim().toUpperCase()}`)}>
-            Find sections
-          </button>
-        </div>
-        <p>Suggested courses below are from a static reference list. Sections are retrieved for the selected semester.</p>
         {coursesError && <div className="planning-alert planning-alert-error">{coursesError}</div>}
         <label className="planning-label" htmlFor="course-select-dropdown">Suggested course</label>
         <select
@@ -267,7 +217,7 @@ export function CoursePlanningWorkspace({
 
 
         <div className="planning-quick-select" aria-label="Quick-select courses">
-          <span>Quick select:</span>
+          <span>Common courses</span>
           {QUICK_COURSES.map((code) => (
             <button
               key={code}
@@ -281,6 +231,56 @@ export function CoursePlanningWorkspace({
             </button>
           ))}
         </div>
+
+        <details className="planning-search-more">
+          <summary>Search for another course</summary>
+          <div className="planning-search-fields">
+        <label className="planning-label">
+          Search subject by name or code
+          <input
+            className="planning-control"
+            value={subjectSearch}
+            onChange={(event) => setSubjectSearch(event.target.value)}
+            placeholder="e.g. Computer or COP"
+            onKeyDown={(event) => { if (event.key === 'Enter') { event.preventDefault(); void searchSubjects(); } }}
+            maxLength={50}
+            disabled={!selectedTerm || loadingSubjects}
+          />
+        </label>
+        <div className="planning-quick-select">
+          <button type="button" onClick={searchSubjects}
+            disabled={!selectedTerm || loadingSubjects || subjectSearch.trim().length < 2}>
+            {loadingSubjects ? 'Searching...' : 'Search subjects'}
+          </button>
+        </div>
+        {subjectError && <div className="planning-alert planning-alert-error" role="alert">{subjectError}</div>}
+        {subjects.length === 10 && <p>Showing up to 10 matches. Refine your search for other subjects.</p>}
+        <label className="planning-label">
+          Select subject
+          <select className="planning-control" value={subjectCode}
+            onChange={(event) => setSubjectCode(event.target.value)}
+            disabled={!selectedTerm || subjects.length === 0 || loadingSubjects}>
+            <option value="">-- Select a Subject --</option>
+            {subjects.map((subject) => (
+              <option key={subject.code} value={subject.code}>{subject.description}</option>
+            ))}
+          </select>
+        </label>
+        <label className="planning-label">
+          Course number (include any letter suffix)
+          <input className="planning-control" value={courseNumber}
+            onChange={(event) => setCourseNumber(event.target.value.toUpperCase())}
+            placeholder="e.g. 3530C" maxLength={5} disabled={!selectedTerm} />
+        </label>
+        <div className="planning-quick-select">
+          <button type="button"
+            disabled={!selectedTerm || !subjectCode || !validCourseNumber || loadingSubjects || loadingSections}
+            onClick={() => onSelectCourse(`${subjectCode} ${courseNumber.trim().toUpperCase()}`)}>
+            Find sections
+          </button>
+        </div>
+          </div>
+        </details>
 
         {selectedCourseCode && (
           <div className="section-results">
@@ -297,7 +297,7 @@ export function CoursePlanningWorkspace({
                   return (
                     <article className="section-option" key={crn}>
                       <div>
-                        <strong>{section.COURSE} . Sec {section.SECT}</strong>
+                        <strong>{section.COURSE} · Section {section.SECT}</strong>
                         <span>CRN {crn} . {formatGroupedMeetingDisplay(records)}</span>
                         <span>{section.METHOD || 'In-Person'} . {section.CAMPUS || 'Campus TBA'} . {section.INSTRUCTOR || 'Instructor TBA'}</span>
                       </div>
@@ -333,7 +333,7 @@ export function CoursePlanningWorkspace({
               return (
                 <article className={`selected-section-card ${conflict ? 'conflict' : ''}`} key={crn}>
                   <div>
-                    <strong>{section.COURSE} . Sec {section.SECT}</strong>
+                    <strong>{section.COURSE} · Section {section.SECT}</strong>
                     <span>CRN {crn}</span>
                     <span>{formatGroupedMeetingDisplay(group)}</span>
                   </div>

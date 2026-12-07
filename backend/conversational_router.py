@@ -16,6 +16,7 @@ from backend.session_evidence import (
     resolve_scope,
     validate_session_records,
 )
+from backend.app.conversational.entity_extractor import extract_course_codes
 from backend.rag.grade_relationships import requested_letter_grade
 from backend.rag.service import answer_information_records
 from backend.course_descriptions.runtime import acquire_exact_course_description, _mapping as catalog_mapping
@@ -460,29 +461,34 @@ def _handle_conversation(req: ConversationRequest):
                 )
         progress("source_cache")
         valid_records, evidence_errors = validate_session_records(req.session_evidence)
-        selected_context = _selected_source_context(
-            req.selected_sections or req.sections,
-            extracted_courses,
-            req.term,
-        )
-        scope, clarification = resolve_scope(
-            message,
-            extracted_courses,
-            valid_records,
-            _source_context_for_request(req.session_context, selected_context),
-        )
+        named_courses = extract_course_codes(message)
+        attached = req.selected_sections or req.sections or []
+        selected_context = _selected_source_context(attached, named_courses, req.term)
+        refers_to_prior = bool(re.search(r"\b(?:same|that)\s+(?:class|course|section|syllabus|grading scale)\b", message, re.I))
+        ambiguous_selection = not named_courses and bool(attached) and not selected_context
+        if ambiguous_selection and not refers_to_prior:
+            scope, clarification = None, "Which selected course are you asking about? Include its course code."
+        else:
+            scope, clarification = resolve_scope(
+                message,
+                named_courses,
+                valid_records,
+                _source_context_for_request(req.session_context, selected_context),
+            )
         if clarification or scope is None:
-            ambiguous_selection = not extracted_courses and len({
-                normalize_course_code(str(item.get("course", "")))
-                for item in (req.selected_sections or req.sections or [])
-                if isinstance(item, dict) and item.get("course")
-            }) > 1
             return _build_response(
                 status="clarification", raw_message=message, disposition="clarify",
                 target_handler=target_handler, response_code="SOURCE_SCOPE_AMBIGUOUS",
-                response_text=clarification or "Please specify the source scope.", safe_to_route=False,
-                engine_executed=False, extracted_courses=extracted_courses,
-                missing_context=["course_code", "term_id", "section"],
+                response_text=(
+                    "Which selected course are you asking about? Include its course code."
+                    if ambiguous_selection else
+                    "Select a course and add its section in the planner above, then ask again. "
+                    "You can also specify the course code in your question."
+                    if not named_courses and not selected_context and not refers_to_prior else
+                    clarification or "Which course are you asking about?"
+                ),
+                safe_to_route=False, engine_executed=False, extracted_courses=named_courses,
+                missing_context=["course_code"] if not named_courses or len(named_courses) > 1 else ["term_id", "section"],
                 explanation_limitations=evidence_errors,
             )
         scoped_records = matching_records(
@@ -547,7 +553,13 @@ def _handle_conversation(req: ConversationRequest):
                 return _build_response(
                     status="clarification", raw_message=message, disposition="clarify", target_handler=target_handler,
                     response_code="SOURCE_SCOPE_INCOMPLETE",
-                    response_text=f"For {scope['course_code']}, please tell me the {' and '.join(missing_labels)}.",
+                    response_text=(
+                        f"Add the section for {scope['course_code']} in the planner above, then ask again."
+                        if scope.get("term_id") and not selected_context else
+                        f"Choose the semester and add the section for {scope['course_code']} in the planner above, then ask again."
+                        if not selected_context else
+                        f"For {scope['course_code']}, choose the {' and '.join(missing_labels)} in the planner."
+                    ),
                     safe_to_route=False, engine_executed=False, extracted_courses=[scope["course_code"]],
                     missing_context=missing_scope,
                     source_scope=scope, explanation_limitations=evidence_errors,
@@ -859,12 +871,28 @@ def _handle_conversation(req: ConversationRequest):
         if target_handler == HANDLER_SCHEDULING:
             intent = policy_resp.get("intent")
             if req.use_live_schedule:
+                if intent == SCHEDULE_CONFLICT and req.sections and len(req.sections) > 2:
+                    named = extract_course_codes(message)
+                    matched = [item for item in req.sections if isinstance(item, dict)
+                               and normalize_course_code(str(item.get("course", ""))) in named]
+                    if len(named) == len(matched) == 2 and len({
+                        normalize_course_code(str(item.get("course", ""))) for item in matched
+                    }) == 2:
+                        req = req.model_copy(update={"sections": matched, "selected_sections": matched})
+                    else:
+                        return _build_response(
+                            status="clarification", raw_message=message, disposition=disposition,
+                            target_handler=target_handler, response_code="EXCESS_SECTIONS_DETECTED",
+                            response_text="Which two of your selected classes should I check? Name both course codes.",
+                            safe_to_route=False, engine_executed=False, extracted_courses=extracted_courses,
+                            missing_context=["two_sections_only"],
+                        )
                 identifiers = [*(req.sections or []), *(req.selected_sections or []), req.target_section]
                 course_codes = {
                     "".join(str(item["course"]).split()).upper()
                     for item in identifiers if isinstance(item, dict) and item.get("course")
                 }
-                course_codes.update(extracted_courses)
+                course_codes.update(extract_course_codes(message))
                 section_terms = {str(item["term"]) for item in identifiers
                                  if isinstance(item, dict) and item.get("term")}
                 term = next(iter(section_terms)) if len(section_terms) == 1 else req.term

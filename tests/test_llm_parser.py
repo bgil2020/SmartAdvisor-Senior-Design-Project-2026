@@ -868,3 +868,20 @@ class TestEntityAndPairGroundingRegressions(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_hybrid_falls_back_when_parser_initialization_fails(monkeypatch):
+    from backend.app.conversational import hybrid_parser
+
+    monkeypatch.setenv("GEMINI_API_KEY", "offline-fixture-key")
+
+    def fail(**kwargs):
+        raise ValueError("offline initialization failure")
+
+    monkeypatch.setattr(hybrid_parser, "GeminiStructuredParser", fail)
+    result = hybrid_parser.HybridConversationalParser(force_mode="hybrid").parse(
+        "Do CAP 4773 and MAP 3305 conflict?"
+    )
+    assert result.parser_source == "fallback"
+    assert result.fallback_used
+    assert result.course_codes == ["CAP4773", "MAP3305"]
