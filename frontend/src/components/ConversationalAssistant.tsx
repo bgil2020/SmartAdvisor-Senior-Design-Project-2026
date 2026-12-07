@@ -102,7 +102,7 @@ function AssistantResponse({ entry, isLatest, onChooseCourse }: {
       {choiceLimit > 0 && selection.length > 0 && (
         <div className="response-context">
           <strong>Choose from your plan</strong>
-          <div className="quick-prompts" aria-label="Selected course choices">
+          <div className="clarification-choices" aria-label="Selected course choices">
             {selection.map((item) => {
               const needsSection = selection.filter((other) => other.course === item.course).length > 1;
               const choice = needsSection ? `${item.course} section ${item.section}` : item.course;

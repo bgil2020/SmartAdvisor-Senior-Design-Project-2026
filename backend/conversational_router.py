@@ -250,13 +250,27 @@ def banner_syllabus_available() -> bool:
     return _banner_lookup_enabled() and _source_enabled("syllabus")
 
 
-def _acquire_source(category, course, term=None, section=None, *, crn=None):
+def _acquire_source(category, course, term=None, section=None, *, crn=None, background=False):
     if category == "course_description":
         acquire = lambda: acquire_exact_course_description(course)
         key = (category, course)
     else:
-        acquire = lambda: acquire_exact_syllabus(course, term, section, **({"crn": crn} if crn else {}))
         key = (category, course, term, section) if not crn else (category, course, term, section, crn)
+
+        def acquire():
+            kwargs = {"crn": crn} if crn else {}
+            if not prefetch_enabled() or not _source_enabled(category):
+                return acquire_exact_syllabus(course, term, section, **kwargs)
+            if not prefetch_slot.acquire(blocking=False):
+                if background:
+                    return {"status": "busy", "request_count": 0}
+                progress("source_queue", "waiting_for_other_syllabus")
+                if not prefetch_slot.acquire(timeout=65):
+                    return {"status": "source_queue_timeout", "request_count": 0}
+            try:
+                return acquire_exact_syllabus(course, term, section, **kwargs)
+            finally:
+                prefetch_slot.release()
     return cached_source(key, acquire, wait_seconds=70 if crn else 50) if _source_enabled(category) else acquire()
 
 
@@ -272,7 +286,7 @@ def prefetch_section(req: PrefetchSection):
     if not prefetch_enabled():
         return {"status": "disabled"}
     course = normalize_course_code(req.course)
-    if foreground_active() or not prefetch_slot.acquire(blocking=False):
+    if foreground_active() or prefetch_slot.locked():
         return {"status": "busy"}
     try:
         require_signing_key()
@@ -289,7 +303,7 @@ def prefetch_section(req: PrefetchSection):
             endpoint = "/conversation/prefetch"
             _log_source_progress(endpoint, request_id, "syllabus_prefetch", "started", 0)
             try:
-                outcome = _acquire_source("syllabus", course, req.term, req.section, crn=crn)
+                outcome = _acquire_source("syllabus", course, req.term, req.section, crn=crn, background=True)
             except Exception:
                 _log_source_progress(endpoint, request_id, "syllabus_prefetch", "error",
                                      round((monotonic() - started) * 1000))
@@ -303,8 +317,6 @@ def prefetch_section(req: PrefetchSection):
         return {"status": "complete", "sources": outcomes}
     except RuntimeError:
         return {"status": "unavailable"}
-    finally:
-        prefetch_slot.release()
 
 
 @router.post("/conversation/stream")
@@ -469,7 +481,7 @@ def _handle_conversation(req: ConversationRequest):
         refers_to_prior = bool(re.search(r"\b(?:same|that)\s+(?:class|course|section|syllabus|grading scale)\b", message, re.I))
         ambiguous_selection = not named_courses and bool(attached) and not selected_context
         if ambiguous_selection and not refers_to_prior:
-            scope, clarification = None, "Which selected course are you asking about? Include its course code."
+            scope, clarification = None, "Which selected course are you asking about?"
         else:
             scope, clarification = resolve_scope(
                 message,
@@ -482,7 +494,7 @@ def _handle_conversation(req: ConversationRequest):
                 status="clarification", raw_message=message, disposition="clarify",
                 target_handler=target_handler, response_code="SOURCE_SCOPE_AMBIGUOUS",
                 response_text=(
-                    "Which selected course are you asking about? Include its course code."
+                    "Which selected course are you asking about? Choose one below or type its course code."
                     if ambiguous_selection else
                     "Select a course and add its section in the planner above, then ask again. "
                     "You can also specify the course code in your question."
@@ -896,7 +908,7 @@ def _handle_conversation(req: ConversationRequest):
                         return _build_response(
                             status="clarification", raw_message=message, disposition=disposition,
                             target_handler=target_handler, response_code="EXCESS_SECTIONS_DETECTED",
-                            response_text="Which two of your selected classes should I check? Name both course codes.",
+                            response_text="Which two classes should I check? Choose two below or type their course codes.",
                             safe_to_route=False, engine_executed=False, extracted_courses=extracted_courses,
                             missing_context=["two_sections_only"],
                         )

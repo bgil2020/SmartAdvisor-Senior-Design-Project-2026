@@ -1,4 +1,5 @@
-import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { PlanningCombobox } from './PlanningCombobox';
 import { getSubjects, type SectionSearchFilters } from '../services/api';
 import type {
   RawCourseRecord,
@@ -53,6 +54,20 @@ interface Props {
   onSwapAlternativeGroup?: (records: RawSectionRecord[]) => void;
 }
 
+function splitCourseCode(code: string) {
+  const compact = code.replace(/\s+/g, '').toUpperCase();
+  return { subject: compact.slice(0, 3), number: compact.slice(3) };
+}
+
+function textMatches(value: string | null | undefined, filter: string) {
+  return filter.trim().toLowerCase().split(/\s+/).every((word) => (value ?? '').toLowerCase().includes(word));
+}
+
+function optionsFor(values: (string | null | undefined)[]) {
+  return [...new Set(values.map((value) => value?.trim()).filter((value): value is string => Boolean(value)))]
+    .sort((a, b) => a.localeCompare(b)).map((value) => ({ value }));
+}
+
 const QUICK_COURSES = ['CAP 4773', 'MAP 3305', 'CDA 4240C', 'MAC 2313'];
 const hours = Array.from({ length: END_HOUR - START_HOUR }, (_, index) => index + START_HOUR);
 
@@ -89,7 +104,7 @@ export function CoursePlanningWorkspace({
 }: Props) {
   const [subjectSearch, setSubjectSearch] = useState('');
   const [subjects, setSubjects] = useState<SubjectRecord[]>([]);
-  const filterId = useId();
+  const [courseSearch, setCourseSearch] = useState(selectedCourseCode);
   const [courseNumber, setCourseNumber] = useState('');
   const [campus, setCampus] = useState('');
   const [instructor, setInstructor] = useState('');
@@ -103,6 +118,7 @@ export function CoursePlanningWorkspace({
   const [previousTerm, setPreviousTerm] = useState(selectedTerm);
   if (previousTerm !== selectedTerm) {
     setPreviousTerm(selectedTerm);
+    setCourseSearch('');
     setSubjectSearch('');
     setSubjects([]);
     setCourseNumber('');
@@ -142,24 +158,51 @@ export function CoursePlanningWorkspace({
   }
 
   const subject = subjectSearch.trim().toUpperCase();
-  const knownSections = [...availableSections, ...selectedSections];
-  const uniqueOptions = (items: (string | null | undefined)[]) =>
-    [...new Set(items.map((item) => item?.trim()).filter((item): item is string => Boolean(item)))].sort();
-  const subjectsByCode = new Map<string, string>();
-  const courseNumbers: string[] = [];
-  for (const course of courses) {
-    const code = course.COURSE.replace(/\s+/g, '').toUpperCase();
-    subjectsByCode.set(code.slice(0, 3), code.slice(0, 3));
-    if (code.startsWith(subject)) courseNumbers.push(code.slice(3));
+  const knownSections = [...availableSections, ...selectedSections]
+    .filter((item) => String(item.TERM) === selectedTerm);
+  const referenceCourses = [...courses, ...knownSections];
+  type Facet = 'subject' | 'number' | 'campus' | 'instructor' | 'keyword' | 'modality';
+  function matchingOptions(facet: Facet) {
+    const needsSections = (facet !== 'instructor' && instructor.trim()) || openOnly;
+    const candidates = needsSections || facet === 'instructor' ? knownSections : referenceCourses;
+    return candidates.filter((item) => {
+      const code = splitCourseCode(item.COURSE);
+      const row = item as RawSectionRecord;
+      return (facet === 'subject' || code.subject.startsWith(subject))
+        && (facet === 'number' || code.number.startsWith(courseNumber.trim()))
+        && (facet === 'campus' || (item.CAMPUS ?? '').toLowerCase().includes(campus.trim().toLowerCase()))
+        && (facet === 'instructor' || textMatches(row.INSTRUCTOR, instructor))
+        && (facet === 'keyword' || textMatches(`${code.subject}${code.number} ${item.TITLE}`, keyword))
+        && (facet === 'modality' || (item.METHOD ?? '').toLowerCase().includes(modality.trim().toLowerCase()))
+        && (!openOnly || Number(row['ENRL REMN']) > 0);
+    });
   }
-  for (const item of subjects) subjectsByCode.set(item.code, item.description);
-  const filterOptions = {
-    course: uniqueOptions(courseNumbers),
-    campus: uniqueOptions([...courses.map((item) => item.CAMPUS), ...knownSections.map((item) => item.CAMPUS)]),
-    instructor: uniqueOptions(knownSections.flatMap((item) => item.INSTRUCTOR?.split(';') ?? [])),
-    keyword: uniqueOptions([...courses.map((item) => item.TITLE), ...knownSections.map((item) => item.TITLE)]),
-    modality: uniqueOptions(['In-Person', 'Online', 'Hybrid', ...knownSections.map((item) => item.METHOD)]),
-  };
+
+  const allSubjects = new Map(referenceCourses.map((course) => {
+    const code = splitCourseCode(course.COURSE).subject;
+    return [code, ''];
+  }));
+  for (const item of subjects) allSubjects.set(item.code, item.description);
+  const narrowedSubjects = new Set(matchingOptions('subject').map((course) => splitCourseCode(course.COURSE).subject));
+  const hasOtherFilters = Boolean(courseNumber || campus || instructor || keyword || modality || openOnly);
+  const subjectOptions = [...allSubjects.entries()]
+    .filter(([code]) => !hasOtherFilters || narrowedSubjects.has(code))
+    .sort(([left], [right]) => left.localeCompare(right))
+    .map(([value, detail]) => ({ value, detail }));
+  const directOptions = [...new Map(courses.map((course) => {
+    const { subject, number } = splitCourseCode(course.COURSE);
+    const value = [subject, number].join(' ');
+    return [value, { value, detail: course.TITLE }];
+  })).values()].sort((left, right) => left.value.localeCompare(right.value));
+  const validDirectCode = /^[A-Z]{3}\s*[0-9]{4}[A-Z]?$/i.test(courseSearch.trim());
+
+  function submitCourse(value: string) {
+    const code = splitCourseCode(value);
+    const formatted = [code.subject, code.number].join(' ');
+    setCourseSearch(formatted);
+    onSelectCourse(formatted);
+  }
+
   const validCourseNumber = !courseNumber.trim() || /^[0-9]{4}[A-Z]?$/.test(courseNumber.trim());
 
   function clearSearch() {
@@ -223,6 +266,35 @@ export function CoursePlanningWorkspace({
   </select>
 </label>
 
+        <form className="direct-course-search" onSubmit={(event) => {
+          event.preventDefault();
+          if (selectedTerm && validDirectCode) submitCourse(courseSearch);
+        }}>
+          <div className="direct-course-fields">
+            <PlanningCombobox label="Find a course by code" value={courseSearch}
+              options={directOptions} onChange={setCourseSearch} onSelect={submitCourse}
+              disabled={!selectedTerm} placeholder="e.g. MAP 3305 or Engineering Mathematics" maxLength={120} />
+            <button className="section-search-primary" type="submit" disabled={!selectedTerm || !validDirectCode}>Find sections</button>
+          </div>
+          <p>{loadingCourses ? 'Loading course suggestions…' : 'Enter a course code or pick a suggestion. Use the filters below to browse multiple courses.'}</p>
+          {coursesError && <div className="planning-alert planning-alert-error">{coursesError}</div>}
+        </form>
+        <div className="planning-quick-select" aria-label="Quick-select courses">
+          <span>Common courses</span>
+          {QUICK_COURSES.map((code) => (
+            <button
+              key={code}
+              type="button"
+              id={`quick-select-${code.replace(/\s+/g, '-')}`}
+              className={selectedCourseCode === code ? 'active' : ''}
+              onClick={() => submitCourse(code)}
+              disabled={!selectedTerm}
+            >
+              {code}
+            </button>
+          ))}
+        </div>
+
         <form className="section-search-form" onSubmit={(event) => {
           event.preventDefault();
           if (!selectedTerm || !/^[A-Z]{3}$/.test(subject) || !validCourseNumber || loadingSections) return;
@@ -231,49 +303,32 @@ export function CoursePlanningWorkspace({
             instructor: instructor.trim(), keyword: keyword.trim(), modality, open_only: openOnly,
           });
         }}>
-          <h3>Filter sections</h3>
-          <p>Choose a subject to search. The other filters are optional.</p>
+          <h3>Browse sections with filters</h3>
+          <p>Choose a subject and add any filters. Suggestions reflect courses and sections already loaded.</p>
           <div className="section-search-grid">
-            <label className="planning-label">
-              Subject
-              <input className="planning-control" value={subjectSearch} list={`${filterId}-subject`} maxLength={50}
-                placeholder="e.g. COP or Computer Science"
-                onChange={(event) => { subjectRequestId.current += 1; setLoadingSubjects(false); setSubjectSearch(event.target.value); }} />
-            </label>
-            <label className="planning-label">
-              Course number
-              <input className="planning-control" value={courseNumber} list={`${filterId}-course`} maxLength={5}
-                placeholder="e.g. 3530C" onChange={(event) => setCourseNumber(event.target.value.toUpperCase())} />
-            </label>
-            <label className="planning-label">
-              Campus
-              <input className="planning-control" value={campus} list={`${filterId}-campus`} maxLength={80}
-                placeholder="e.g. Boca Raton" onChange={(event) => setCampus(event.target.value)} />
-            </label>
-            <label className="planning-label">
-              Instructor
-              <input className="planning-control" value={instructor} list={`${filterId}-instructor`} maxLength={80}
-                placeholder="Name" onChange={(event) => setInstructor(event.target.value)} />
-            </label>
-            <label className="planning-label">
-              Title keywords
-              <input className="planning-control" value={keyword} list={`${filterId}-keyword`} maxLength={120}
-                placeholder="e.g. data science" onChange={(event) => setKeyword(event.target.value)} />
-            </label>
-            <label className="planning-label">
-              Delivery method
-              <input className="planning-control" value={modality} list={`${filterId}-modality`}
-                maxLength={80} placeholder="Any method" onChange={(event) => setModality(event.target.value)} />
-            </label>
+            <PlanningCombobox label="Subject" value={subjectSearch} options={subjectOptions} maxLength={50}
+              placeholder="e.g. COP or Computer Science"
+              onChange={(value) => {
+                subjectRequestId.current += 1;
+                setLoadingSubjects(false);
+                setSubjectSearch(value);
+              }} />
+            <PlanningCombobox label="Course number" value={courseNumber}
+              options={optionsFor(matchingOptions('number').map((item) => splitCourseCode(item.COURSE).number))}
+              placeholder="e.g. 3530C" maxLength={5} onChange={(value) => setCourseNumber(value.toUpperCase())} />
+            <PlanningCombobox label="Campus" value={campus} onChange={setCampus}
+              options={optionsFor(matchingOptions('campus').map((item) => item.CAMPUS))}
+              placeholder="e.g. Boca Raton" maxLength={80} />
+            <PlanningCombobox label="Instructor" value={instructor} onChange={setInstructor}
+              options={optionsFor(matchingOptions('instructor').flatMap((item) => (item as RawSectionRecord).INSTRUCTOR?.split(';') ?? []))}
+              placeholder="Name" maxLength={80} />
+            <PlanningCombobox label="Title keywords" value={keyword} onChange={setKeyword}
+              options={optionsFor(matchingOptions('keyword').map((item) => item.TITLE))}
+              placeholder="e.g. data science" maxLength={120} />
+            <PlanningCombobox label="Delivery method" value={modality} onChange={setModality}
+              options={optionsFor(matchingOptions('modality').map((item) => item.METHOD))}
+              placeholder="Any method" maxLength={80} />
           </div>
-          <datalist id={`${filterId}-subject`}>
-            {[...subjectsByCode].map(([code, label]) => <option key={code} value={code} label={label} />)}
-          </datalist>
-          {Object.entries(filterOptions).map(([field, options]) => (
-            <datalist key={field} id={`${filterId}-${field}`}>
-              {options.map((option) => <option key={option} value={option} />)}
-            </datalist>
-          ))}
           {subjectError && <div className="planning-alert planning-alert-error" role="alert">{subjectError}</div>}
           <div className="section-search-actions">
             <label><input type="checkbox" checked={openOnly} onChange={(event) => setOpenOnly(event.target.checked)} /> Open sections only</label>
@@ -288,21 +343,6 @@ export function CoursePlanningWorkspace({
             </button>
           </div>
         </form>
-
-        {coursesError && <div className="planning-alert planning-alert-error">{coursesError}</div>}
-        <label className="planning-label" htmlFor="course-select-dropdown">Suggested course</label>
-        <select
-          id="course-select-dropdown"
-          value={courses.some((course) => course.COURSE === selectedCourseCode) ? selectedCourseCode : ''}
-          onChange={(event) => onSelectCourse(event.target.value)}
-          disabled={!selectedTerm || loadingCourses || courses.length === 0}
-          className="planning-control"
-        >
-          <option value="">-- Choose a Course to View Sections --</option>
-          {courses.map((course) => (
-            <option key={course.COURSE} value={course.COURSE}>{course.COURSE} - {course.TITLE}</option>
-          ))}
-        </select>
 
 {courseWarning && (
   <div
@@ -328,22 +368,6 @@ export function CoursePlanningWorkspace({
 )}
 
 
-        <div className="planning-quick-select" aria-label="Quick-select courses">
-          <span>Common courses</span>
-          {QUICK_COURSES.map((code) => (
-            <button
-              key={code}
-              type="button"
-              id={`quick-select-${code.replace(/\s+/g, '-')}`}
-              className={selectedCourseCode === code ? 'active' : ''}
-              onClick={() => onSelectCourse(code)}
-              disabled={!selectedTerm}
-            >
-              {code}
-            </button>
-          ))}
-        </div>
-
         {(sectionSearchActive || selectedCourseCode) && (
           <div className="section-results">
             <h3>{sectionSearchActive ? 'Matching sections' : `Available sections for ${selectedCourseCode}`}</h3>
@@ -360,16 +384,23 @@ export function CoursePlanningWorkspace({
                   const crn = String(section.CRN);
                   const selected = selectedGroups.some((group) => String(group[0].CRN) === crn);
                   return (
-                    <article className="section-option" key={crn}>
-                      <div>
-                        <strong>{section.COURSE} · Section {section.SECT}</strong>
-                        {sectionSearchActive && <span>{section.TITLE} · {section['ENRL REMN'] ?? 'Unknown'} seats open</span>}
-                        <span>CRN {crn} . {formatGroupedMeetingDisplay(records)}</span>
-                        <span>{section.METHOD || 'In-Person'} . {section.CAMPUS || 'Campus TBA'} . {section.INSTRUCTOR || 'Instructor TBA'}</span>
+                    <article className="section-option section-result-card" key={crn}>
+                      <div className="section-result-main">
+                        <strong>{section.TITLE || section.COURSE}</strong>
+                        <span>{section.COURSE} · Section {section.SECT} · CRN {crn}</span>
+                        <dl className="section-result-details">
+                          <div><dt>Meets</dt><dd>{formatGroupedMeetingDisplay(records)}</dd></div>
+                          <div><dt>Campus</dt><dd>{section.CAMPUS || 'TBA'}</dd></div>
+                          <div><dt>Instructor</dt><dd>{section.INSTRUCTOR || 'TBA'}</dd></div>
+                        </dl>
                       </div>
-                      <button type="button" onClick={() => onAddSectionGroup(records)} disabled={selected}>
-                        {selected ? 'Selected' : '+ Add'}
-                      </button>
+                      <div className="section-result-actions">
+                        {section['ENRL REMN'] != null && <span className="section-seat-count">{section['ENRL REMN']} seats open</span>}
+                        <button type="button" onClick={() => onAddSectionGroup(records)} disabled={selected}
+                          aria-label={selected ? undefined : `Add ${section.COURSE} section ${section.SECT}`}>
+                          {selected ? 'Selected' : '+ Add'}
+                        </button>
+                      </div>
                     </article>
                   );
                 })}

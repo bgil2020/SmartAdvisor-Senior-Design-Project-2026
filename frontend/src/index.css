@@ -512,3 +512,91 @@ code {
 }
 .section-search-actions .section-search-primary { background: #2563eb; border-color: #2563eb; color: white; }
 .section-search-actions button:disabled { opacity: .6; cursor: not-allowed; }
+
+.direct-course-search { margin-top: 1rem; }
+.direct-course-fields { display: flex; align-items: end; flex-wrap: wrap; gap: .5rem; }
+.direct-course-fields .planning-combobox { flex: 1 1 14rem; }
+.direct-course-fields > button {
+  border: 1px solid #2563eb;
+  border-radius: 7px;
+  padding: .55rem .8rem;
+  background: #2563eb;
+  color: #fff;
+  cursor: pointer;
+}
+.direct-course-fields > button:disabled { opacity: .55; cursor: not-allowed; }
+.direct-course-search > p, .section-search-form > p { font-size: .78rem; color: #475569; }
+.direct-course-search > p { margin: .35rem 0 0; }
+
+.planning-combobox { min-width: 0; position: relative; }
+.planning-combobox .planning-label { display: block; margin-bottom: .25rem; }
+.planning-combobox-control { position: relative; }
+.planning-combobox-control .planning-control { padding-right: 2.1rem; }
+.planning-combobox-control > button {
+  position: absolute;
+  inset: 1px 1px 1px auto;
+  width: 2rem;
+  border: 0;
+  border-radius: 0 6px 6px 0;
+  background: transparent;
+  color: #475569;
+  cursor: pointer;
+}
+.planning-combobox-control > button:hover { background: #eff6ff; }
+.planning-combobox-control > button span {
+  display: inline-block;
+  width: .4rem;
+  height: .4rem;
+  border: solid currentColor;
+  border-width: 0 1.5px 1.5px 0;
+  transform: translateY(-2px) rotate(45deg);
+}
+.planning-combobox-menu {
+  position: absolute;
+  z-index: 10;
+  top: calc(100% + .25rem);
+  width: 100%;
+  box-sizing: border-box;
+  border: 1px solid #cbd5e1;
+  border-radius: 8px;
+  padding: .25rem;
+  background: #fff;
+  color: #0f172a;
+  box-shadow: 0 8px 20px rgb(15 23 42 / 12%);
+}
+.planning-combobox-menu ul { list-style: none; padding: 0; margin: 0; max-height: 13rem; overflow-y: auto; }
+.planning-combobox-menu li { display: grid; gap: .1rem; padding: .4rem .55rem; border-radius: 5px; cursor: pointer; overflow-wrap: anywhere; font-size: .82rem; }
+.planning-combobox-menu li[aria-selected="true"], .planning-combobox-menu li:hover { background: #eff6ff; color: #1d4ed8; }
+.planning-combobox-menu small, .planning-combobox-menu p { font-size: .73rem; color: #475569; }
+.planning-combobox-menu p { margin: .35rem; }
+
+.section-result-card { gap: .85rem; align-items: start; }
+.section-result-main { min-width: 0; flex: 1; }
+.section-result-card .section-result-main > strong { font-size: .9rem; }
+.section-result-details { display: flex; flex-wrap: wrap; gap: .45rem 1.1rem; margin: .5rem 0 0; }
+.section-result-details dt { color: #475569; font-size: .68rem; font-weight: 650; }
+.section-result-details dd { margin: 0; color: #1e293b; font-size: .76rem; }
+.section-result-card .section-result-actions { display: grid; justify-items: end; gap: .4rem; }
+.section-result-actions .section-seat-count {
+  border-radius: 5px;
+  padding: .17rem .36rem;
+  background: #eff6ff;
+  color: #1e40af;
+  white-space: nowrap;
+}
+.clarification-choices { display: flex; flex-wrap: wrap; gap: .45rem; margin-top: .4rem; }
+.clarification-choices button {
+  padding: .3rem .55rem;
+  border: 1px solid #a5bff0;
+  border-radius: 6px;
+  background: #fff;
+  color: #1e40af;
+  font: inherit;
+  font-weight: 650;
+  cursor: pointer;
+}
+.clarification-choices button:hover, .clarification-choices button:focus-visible { background: #dbeafe; }
+
+@media (max-width: 760px) {
+  .section-result-card .section-result-actions { display: flex; align-items: center; flex-wrap: wrap; }
+}

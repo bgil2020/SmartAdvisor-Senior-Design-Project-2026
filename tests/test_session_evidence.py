@@ -515,3 +515,57 @@ def test_question_joins_inflight_prefetch_without_a_second_acquisition(monkeypat
     assert result["coalesced"] is True
     assert result["application_acquisition_attempts"] == 0
     assert source_cache.cached_source(key, acquire)["cache_hit"] is True
+
+
+def test_different_syllabus_waits_for_active_prefetch(monkeypatch):
+    from backend import conversational_router, source_cache
+
+    monkeypatch.setenv("SOURCE_PREFETCH_ENABLED", "true")
+    monkeypatch.setenv("SYLLABUS_ACQUISITION_ENABLED", "true")
+    monkeypatch.setenv("ACQUISITION_BROWSER_MODE", "headed")
+    monkeypatch.setenv("CATALOG_ACQUISITION_ENABLED", "false")
+    monkeypatch.setattr(source_cache, "_cache", source_cache.OrderedDict())
+    monkeypatch.setattr(source_cache, "_inflight", {})
+    monkeypatch.setattr(conversational_router, "syllabus_mapping", lambda *_: True)
+    prefetch_started = threading.Event()
+    same_source_joined = threading.Event()
+    other_source_waiting = threading.Event()
+    release_prefetch = threading.Event()
+    calls = []
+
+    def capture_progress(stage, outcome="started"):
+        if (stage, outcome) == ("source_queue", "joined"):
+            same_source_joined.set()
+        if (stage, outcome) == ("source_queue", "waiting_for_other_syllabus"):
+            other_source_waiting.set()
+
+    def acquire(course, term, section):
+        calls.append(section)
+        if section == "002":
+            prefetch_started.set()
+            assert release_prefetch.wait(5)
+            return {"status": "acquired", "record": record(), "request_count": 1}
+        return {"status": "no_exact_match", "request_count": 1}
+
+    monkeypatch.setattr(conversational_router, "progress", capture_progress)
+    monkeypatch.setattr(source_cache, "progress", capture_progress)
+    monkeypatch.setattr(conversational_router, "acquire_exact_syllabus", acquire)
+    scope = ("syllabus", "COP4331", "202608")
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        prefetched = pool.submit(
+            conversational_router.prefetch_section,
+            conversational_router.PrefetchSection(course="COP4331", term="202608", section="002"),
+        )
+        try:
+            assert prefetch_started.wait(5)
+            same_section = pool.submit(conversational_router._acquire_source, *scope, "002")
+            other_section = pool.submit(conversational_router._acquire_source, *scope, "003")
+            assert same_source_joined.wait(5)
+            assert other_source_waiting.wait(5)
+            assert calls == ["002"]
+        finally:
+            release_prefetch.set()
+        assert prefetched.result(timeout=5)["sources"]["syllabus"] == "acquired"
+        assert same_section.result(timeout=5)["coalesced"] is True
+        assert other_section.result(timeout=5)["status"] == "no_exact_match"
+    assert calls == ["002", "003"]
