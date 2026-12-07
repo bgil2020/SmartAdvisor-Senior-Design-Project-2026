@@ -1105,7 +1105,7 @@ def test_router_resolves_selected_course_references_across_queries_even_if_llm_l
     assert set(compat["extracted_courses"]) == {"MAC2313", "CDA4240C"}
 
 
-def test_followup_questions_work_via_llm_and_deterministic_fallback(monkeypatch):
+def test_exact_planner_questions_skip_provider_and_topic_followups_keep_context(monkeypatch):
     from fastapi.testclient import TestClient
 
     from backend import conversational_router
@@ -1172,75 +1172,32 @@ def test_followup_questions_work_via_llm_and_deterministic_fallback(monkeypatch)
     ]
     client = TestClient(app)
 
-    # 1) LLM handles follow-up ("and what about cap?") with resolved_query
-    monkeypatch.setattr(conversational_router, "parse_query", lambda message, context=None: CanonicalParsingResult(
-        raw_message=message,
-        intent=INTENT_INFORMATIONAL_RAG,
-        course_codes=["CAP4773"],
-        resolved_query="What topics are covered in CAP4773?",
-        parser_source="llm",
-    ))
-    llm_followup = client.post("/conversation", json={
+    def unexpected_parser_call(*args, **kwargs):
+        raise AssertionError("An exact planner syllabus lookup should skip intent parsing")
+
+    monkeypatch.setattr(conversational_router, "parse_query", unexpected_parser_call)
+    direct = client.post("/conversation", json={
+        "message": "What topics are covered in map?",
+        "selected_sections": selected,
+        "session_evidence": [map_record, cap_record],
+    }).json()
+    assert direct["status"] == "grounded_answer", direct
+    assert direct["source_scope"]["course_code"] == "MAP3305"
+    assert direct["parser_source"] == "deterministic"
+
+    switched = client.post("/conversation", json={
         "message": "and what about cap?",
         "selected_sections": selected,
         "session_evidence": [map_record, cap_record],
-        "session_context": {"course_code": "MAP3305", "term_id": "202701", "section": "001"},
         "conversation_history": history,
+        "session_context": direct["source_scope"],
     }).json()
-    assert llm_followup["status"] == "grounded_answer", llm_followup
-    assert llm_followup["source_scope"]["course_code"] == "CAP4773"
-    assert "classification, clustering" in llm_followup["response_text"]
+    assert switched["status"] == "grounded_answer", switched
+    assert switched["source_scope"]["course_code"] == "CAP4773"
+    assert switched["parser_source"] == "deterministic"
+    assert "classification, clustering" in switched["response_text"]
+    assert switched["raw_message"] == "and what about cap?"
 
-    # 1b) LLM sets intent + course_codes=["CAP4773"] but leaves resolved_query=None -> still carries over prior topic!
-    monkeypatch.setattr(conversational_router, "parse_query", lambda message, context=None: CanonicalParsingResult(
-        raw_message=message,
-        intent=INTENT_INFORMATIONAL_RAG,
-        course_codes=["CAP4773"],
-        resolved_query=None,
-        parser_source="llm",
-    ))
-    llm_no_rewrite = client.post("/conversation", json={
-        "message": "and what about cap?",
-        "selected_sections": selected,
-        "session_evidence": [map_record, cap_record],
-        "session_context": {"course_code": "MAP3305", "term_id": "202701", "section": "001"},
-        "conversation_history": history,
-    }).json()
-    assert llm_no_rewrite["status"] == "grounded_answer", llm_no_rewrite
-    assert llm_no_rewrite["source_scope"]["course_code"] == "CAP4773"
-    assert "classification, clustering" in llm_no_rewrite["response_text"]
-
-    # A course-only follow-up keeps the user's target even when the model
-    # omits the rewrite or produces a complete question about the prior course.
-    for bad_resolved in (
-        None,
-        "What topics are covered in CAP4773?",
-        "What about CAP4773?",
-        "What topics are covered in MAP3305?",
-        "Do MAP3305 and CAP4773 conflict?",
-    ):
-        monkeypatch.setattr(conversational_router, "parse_query", lambda message, context=None, _rq=bad_resolved: CanonicalParsingResult(
-            raw_message=message,
-            intent="clarification",
-            course_codes=["CAP4773"],
-            resolved_query=_rq,
-            parser_source="llm",
-            is_uncertain=True,
-            needs_clarification=True,
-        ))
-        clarify_followup = client.post("/conversation", json={
-            "message": "and what about cap?",
-            "selected_sections": selected,
-            "session_evidence": [map_record, cap_record],
-            "session_context": {"course_code": "MAP3305", "term_id": "202701", "section": "001"},
-            "conversation_history": history,
-        }).json()
-        assert clarify_followup["status"] == "grounded_answer", (bad_resolved, clarify_followup)
-        assert clarify_followup["raw_message"] == "and what about cap?"
-        assert clarify_followup["source_scope"]["course_code"] == "CAP4773"
-        assert "classification, clustering" in clarify_followup["response_text"]
-
-    # 2) Even if Gemini falls back to deterministic due to ServerError, follow-up still resolves CAP4773
     monkeypatch.setattr(conversational_router, "parse_query", lambda message, context=None: CanonicalParsingResult(
         raw_message=message,
         intent="clarification",
@@ -1249,18 +1206,7 @@ def test_followup_questions_work_via_llm_and_deterministic_fallback(monkeypatch)
         fallback_used=True,
         needs_clarification=True,
     ))
-    fallback_followup = client.post("/conversation", json={
-        "message": "and what about cap?",
-        "selected_sections": selected,
-        "session_evidence": [map_record, cap_record],
-        "session_context": {"course_code": "MAP3305", "term_id": "202701", "section": "001"},
-        "conversation_history": history,
-    }).json()
-    assert fallback_followup["status"] == "grounded_answer", fallback_followup
-    assert fallback_followup["source_scope"]["course_code"] == "CAP4773"
-    assert "classification, clustering" in fallback_followup["response_text"]
-
-    # 3) Topic-switch follow-up on the prior course ("what about grading?")
+    # A topic switch still uses the regular parser and prior course context.
     topic_followup = client.post("/conversation", json={
         "message": "what about grading?",
         "selected_sections": selected,

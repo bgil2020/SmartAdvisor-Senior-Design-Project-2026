@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Mapping
 from urllib.parse import urlparse
 
+from backend.conversation_progress import progress
 from backend.source_cache import current_acquisition_cancelled
 
 
@@ -79,14 +80,17 @@ class PlaywrightSession:
             raise RuntimeError("Install the optional Python playwright package before browser collection") from exc
         if deadline_seconds <= 0:
             raise ValueError("Browser deadline must be positive")
+        progress("syllabus_browser", "starting_playwright")
         self._pw = sync_playwright().start()
         try:
             resolved = resolve_browser_executable(self._pw.chromium.executable_path, explicit_path=chrome)
             self.browser_executable_source = resolved.source
+            progress("syllabus_browser", "launching_chromium")
             self._browser = self._pw.chromium.launch(executable_path=str(resolved.path), headless=not visible)
         except BaseException:
             self._pw.stop()
             raise
+        progress("syllabus_browser", "creating_context")
         self._context = self._browser.new_context()
         self._page = self._context.new_page()
         self._document_id = document_id
@@ -121,7 +125,9 @@ class PlaywrightSession:
         self._deadline_at = time.monotonic() + self._deadline_seconds
         if not self._document_id:
             self._page.route("**/*", self._restrict_syllabus_handoff)
+        progress("syllabus_browser", "navigating")
         self._page.goto(url, wait_until="commit", timeout=max(1_000, int(self._deadline_seconds * 1_000)))
+        progress("syllabus_browser", "waiting_for_document")
 
     def events(self):
         seen = 0
@@ -147,11 +153,13 @@ class PlaywrightSession:
             except Exception:
                 self.readiness_visible = False
             if self.readiness_visible:
+                progress("syllabus_browser", "document_ready")
                 self.last_html = self._page.content()
                 self.final_url = self._page.url
                 yield {"kind": "snapshot", "html": self.last_html, "final_url": self.final_url}
                 return
         if not self._cancelled:
+            progress("syllabus_browser", "readiness_deadline_reached")
             self.last_html = self._page.content()
             self.final_url = self._page.url
             yield {"kind": "snapshot", "html": self.last_html, "final_url": self.final_url}

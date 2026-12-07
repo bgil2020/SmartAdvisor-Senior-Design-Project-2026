@@ -316,6 +316,9 @@ def prefetch_section(req: PrefetchSection):
             started = monotonic()
             endpoint = "/conversation/prefetch"
             _log_source_progress(endpoint, request_id, "syllabus_prefetch", "started", 0)
+            token = progress_sink.set(lambda stage, outcome, now: _log_source_progress(
+                endpoint, request_id, stage, outcome, round((now - started) * 1000),
+            ))
             try:
                 with background_prefetch_scope(course, term=req.term, section=req.section, crn=crn):
                     outcome = _acquire_source("syllabus", course, req.term, req.section, crn=crn, background=True)
@@ -323,6 +326,8 @@ def prefetch_section(req: PrefetchSection):
                 _log_source_progress(endpoint, request_id, "syllabus_prefetch", "error",
                                      round((monotonic() - started) * 1000))
                 raise
+            finally:
+                progress_sink.reset(token)
             outcomes["syllabus"] = outcome["status"]
             _log_source_progress(
                 endpoint, request_id, "syllabus_prefetch",
@@ -490,6 +495,12 @@ _COURSE_SWITCH_FOLLOWUP = re.compile(
     re.I,
 )
 
+_DIRECT_PLANNER_QUESTION = re.compile(
+    r"(?:what topics are covered in|what (?:grading information is|is the grading) in the syllabus for)"
+    r"\s+(?P<course>[a-z]{3}(?:[\s-]*\d{4}[a-z]?)?)[?!.]*",
+    re.I,
+)
+
 
 def _history_courses(req: ConversationRequest) -> set[str]:
     courses: set[str] = set()
@@ -555,26 +566,6 @@ def _handle_conversation(req: ConversationRequest):
     if not message:
         raise HTTPException(status_code=400, detail="Message cannot be empty.")
 
-    # Execute parser (hybrid with automatic fallback, or deterministic)
-    progress("routing")
-    parsed_result = parse_query(message, context=req.model_dump())
-    progress("intent_parser", parsed_result.parser_source)
-    policy_resp = build_conversation_response(message, parsed_result=parsed_result)
-
-    disposition = policy_resp.get("disposition")
-    target_handler = policy_resp.get("target_handler")
-    response_code = policy_resp.get("response_code", "UNKNOWN")
-    response_text = policy_resp.get("response_text", "")
-    entities = policy_resp.get("entities", {})
-    extracted_courses = entities.get("course_codes", [])
-
-    parser_source = entities.get("parser_source", "deterministic")
-    fallback_used = entities.get("fallback_used", False)
-    fallback_reason = entities.get("fallback_reason")
-    model_id = entities.get("model_id")
-
-    effective_query = message
-    llm_resolved = getattr(parsed_result, "resolved_query", None)
     attached_for_followup = req.selected_sections or req.sections or []
     prior_question = None
     if _FOLLOWUP_PHRASE.match(message):
@@ -590,22 +581,49 @@ def _handle_conversation(req: ConversationRequest):
             None,
         )
 
-    # A bare course switch inherits the topic and takes its course from the
-    # student's message, even if the model's rewrite retained the old course.
+    progress("routing")
+    candidate = message
+    targets = []
     switch = _COURSE_SWITCH_FOLLOWUP.fullmatch(message)
     if switch and prior_question:
         targets = _resolved_message_courses(switch["course"], [], "deterministic", attached_for_followup)
         if len(targets) == 1:
-            rewritten = _rewrite_followup_from_prior(prior_question, targets, attached_for_followup)
-            rewritten_policy = build_conversation_response(rewritten)
-            if rewritten_policy.get("disposition") == DISPOSITION_RAG:
-                effective_query = rewritten
-                disposition = DISPOSITION_RAG
-                target_handler = rewritten_policy["target_handler"]
-                response_code = rewritten_policy["response_code"]
-                response_text = rewritten_policy["response_text"]
-                extracted_courses = targets
-                llm_resolved = None
+            candidate = _rewrite_followup_from_prior(prior_question, targets, attached_for_followup)
+    elif direct := _DIRECT_PLANNER_QUESTION.fullmatch(message):
+        targets = _resolved_message_courses(direct["course"], [], "deterministic", attached_for_followup)
+
+    policy_resp = build_conversation_response(candidate) if len(targets) == 1 else {}
+    deterministic_rag = policy_resp.get("disposition") == DISPOSITION_RAG
+    selected_scope = _selected_source_context(attached_for_followup, targets, req.term) if deterministic_rag else None
+    if selected_scope and selected_scope["term_id"] and selected_scope["section"]:
+        effective_query = candidate
+        llm_resolved = None
+        progress("intent_parser", "deterministic")
+    else:
+        parsed_result = parse_query(message, context=req.model_dump())
+        progress("intent_parser", parsed_result.parser_source)
+        effective_query = message
+        llm_resolved = getattr(parsed_result, "resolved_query", None)
+        if candidate != message and deterministic_rag:
+            effective_query = candidate
+            llm_resolved = None
+            parsed_policy = build_conversation_response(message, parsed_result=parsed_result)
+            policy_resp["entities"] = {**parsed_policy["entities"], "course_codes": targets}
+        else:
+            policy_resp = build_conversation_response(message, parsed_result=parsed_result)
+
+    disposition = policy_resp.get("disposition")
+    target_handler = policy_resp.get("target_handler")
+    response_code = policy_resp.get("response_code", "UNKNOWN")
+    response_text = policy_resp.get("response_text", "")
+    entities = policy_resp.get("entities", {})
+    extracted_courses = entities.get("course_codes", [])
+
+    parser_source = entities.get("parser_source", "deterministic")
+    fallback_used = entities.get("fallback_used", False)
+    fallback_reason = entities.get("fallback_reason")
+    model_id = entities.get("model_id")
+
     if effective_query == message and parser_source == "llm" and llm_resolved:
         effective_query = llm_resolved
         if disposition == DISPOSITION_CLARIFY:
