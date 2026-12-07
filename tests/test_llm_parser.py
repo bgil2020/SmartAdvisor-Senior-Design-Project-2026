@@ -122,6 +122,25 @@ class TestGeminiStructuredParserMocked(unittest.TestCase):
         self.assertEqual(result.model_id, DEFAULT_GEMINI_MODEL)
         self.assertFalse(result.needs_clarification)
 
+    def test_implicit_syllabus_question_gets_minimal_planner_context(self):
+        mock_client = MagicMock()
+        mock_client.models.generate_content.return_value.text = json.dumps({
+            "intent": "future_rag_candidate",
+            "course_codes": [],
+            "is_uncertain": False,
+        })
+        parser = GeminiStructuredParser(api_key="test-key", client=mock_client)
+
+        result = parser.parse("How much is the final worth?", context={
+            "selected_sections": [{"course": "MAP 3305", "section": "003", "crn": "16355"}],
+        })
+
+        self.assertEqual(result.intent, INTENT_INFORMATIONAL_RAG)
+        self.assertEqual(result.course_codes, [])
+        prompt = mock_client.models.generate_content.call_args.kwargs["contents"]
+        self.assertIn("Planner selection for intent context: MAP3305", prompt)
+        self.assertNotIn("16355", prompt)
+
     def test_direct_adapter_honors_environment_model_and_explicit_override(self):
         with patch.dict(os.environ, {"GEMINI_MODEL": "environment-model"}):
             self.assertEqual(
@@ -849,3 +868,38 @@ class TestEntityAndPairGroundingRegressions(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_hybrid_falls_back_when_parser_initialization_fails(monkeypatch):
+    from backend.app.conversational import hybrid_parser
+
+    monkeypatch.setenv("GEMINI_API_KEY", "offline-fixture-key")
+
+    def fail(**kwargs):
+        raise ValueError("offline initialization failure")
+
+    monkeypatch.setattr(hybrid_parser, "GeminiStructuredParser", fail)
+    result = hybrid_parser.HybridConversationalParser(force_mode="hybrid").parse(
+        "Do CAP 4773 and MAP 3305 conflict?"
+    )
+    assert result.parser_source == "fallback"
+    assert result.fallback_used
+    assert result.course_codes == ["CAP4773", "MAP3305"]
+
+
+def test_gemini_hybrid_test_budget_covers_six_calls_and_zero_blocks(monkeypatch):
+    import pytest
+    from backend.app.conversational import provider_limits
+
+    monkeypatch.setattr(provider_limits, "_budget_settings", {})
+    monkeypatch.setattr(provider_limits, "_budget_used", {})
+    monkeypatch.setenv("GEMINI_TEST_REQUEST_BUDGET", "6")
+    assert [provider_limits.claim_provider_request() for _ in range(6)] == list(range(1, 7))
+    with pytest.raises(provider_limits.ProviderRequestBudgetExhausted):
+        provider_limits.claim_provider_request()
+    monkeypatch.setenv("GEMINI_TEST_REQUEST_BUDGET", "0")
+    with pytest.raises(provider_limits.ProviderRequestBudgetExhausted):
+        provider_limits.claim_provider_request()
+    monkeypatch.setenv("GEMINI_TEST_REQUEST_BUDGET", "7")
+    with pytest.raises(provider_limits.ProviderRequestBudgetConfigurationError):
+        provider_limits.claim_provider_request()

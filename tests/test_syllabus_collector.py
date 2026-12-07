@@ -531,3 +531,45 @@ def test_probe_is_bounded_and_stops_on_access_block():
     result = probe_documents(docs, config=FetchConfig(max_retries=0, pace_seconds=0), client=client, sleep=lambda _: None); client.close()
     assert calls == result["live_request_count"] == 1
     assert result["results"][0]["status"] == "generic_access_denied" and result["stopped_on_access_block"] is True
+
+
+def test_runtime_direct_map3305_fetch_skips_library_and_validates_record(monkeypatch):
+    from backend.session_evidence import validate_session_records
+    from backend.syllabi import runtime
+
+    mapping = runtime._mapping("MAP 3305", "202608", "003")
+    assert mapping["source_document_id"] == "3z3jnww7o"
+    assert runtime._mapping("MAP3305", "202608", "004") is None
+    assert runtime._mapping("MAP3305", "202701", "003") is None
+    html = (FIXTURES / "rendered_complete.html").read_text(encoding="utf-8").replace(
+        "COP 4331-002 Object-Oriented Design &amp; Programming", "MAP 3305-003 Engineering Mathematics 1",
+    ).replace("Assessments and Grading", "Course Grading Scale")
+    monkeypatch.setenv("SYLLABUS_ACQUISITION_ENABLED", "true")
+    monkeypatch.setenv("SYLLABUS_AUTO_DISCOVERY_ENABLED", "false")
+    monkeypatch.setenv("ACQUISITION_BROWSER_MODE", "headed")
+    monkeypatch.setenv("SESSION_EVIDENCE_SIGNING_KEY", "offline-runtime-test-signing-key-1234567890")
+    monkeypatch.delenv("ACQUISITION_READINESS_TEXT", raising=False)
+    monkeypatch.setattr(runtime, "claim_test_budget", lambda kind: {"allowed": kind == "syllabus", "enforced": False})
+
+    def no_library(*args):
+        raise AssertionError("Tracked document must skip library discovery")
+
+    def document_session(**options):
+        assert options["document_id"] == "3z3jnww7o"
+        assert options["readiness_text"] == "Course Grading Scale"
+        return FakeRuntimeSession(html, mapping["view_url"])
+
+    def probe(session, url, *, limits):
+        assert url == session.final_url == mapping["view_url"]
+        return full_document_probe()
+
+    monkeypatch.setattr(runtime, "discover_exact_syllabus", no_library)
+    monkeypatch.setattr(runtime, "PlaywrightSession", document_session)
+    monkeypatch.setattr(runtime, "probe_browser_session", probe)
+
+    result = runtime.acquire_exact_syllabus("MAP3305", "202608", "003")
+    assert result["status"] == "acquired"
+    assert result["request_count"] == 1
+    assert result["source_discovery"]["selection_strategy"] == "tracked_exact_mapping"
+    records, errors = validate_session_records([result["record"]])
+    assert not errors and records[0]["source"]["source_id"] == "3z3jnww7o"

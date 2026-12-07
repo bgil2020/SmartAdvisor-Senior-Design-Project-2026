@@ -1,11 +1,29 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert';
 import type { ConversationRequest, ConversationResponse } from '../src/services/api';
+import { sendConversationMessage } from '../src/services/api.ts';
 import { mergeSessionEvidence, type SessionEvidenceRecord } from '../src/utils/sessionEvidence.ts';
-import { DEFAULT_CONVERSATION_REQUEST_TIMEOUT_MS, missingContextLabel, normalizeConversationRequestTimeoutMs, pendingMessagesForRequest, quickPromptsForSelection, responseDetailLabel } from '../src/utils/conversationPresentation.ts';
+import { DEFAULT_CONVERSATION_REQUEST_TIMEOUT_MS, advanceConversationProgress, conversationProgressLabel, clarificationCourseLimit, draftWithClarifiedCourse, missingContextLabel, normalizeConversationRequestTimeoutMs, quickPromptsForSelection, responseDetailLabel } from '../src/utils/conversationPresentation.ts';
 import { CHAT_RETENTION_DAYS, MAX_SAVED_CONVERSATIONS, MAX_SAVED_MESSAGE_CHARACTERS, MAX_SAVED_MESSAGES, conversationTitle, historyFailureMessage, safeHistoryMetadata } from '../src/utils/conversationHistory.ts';
 
 describe('Conversational Client Payload & State Handling', () => {
+  it('delivers split progress events before the final streamed answer', async (test) => {
+    const chunks = ['{"type":"progress","stage":"library_', 'search"}\n{"type":"result","response":{"status":"grounded_answer"}}\n'];
+    const stream = new ReadableStream({
+      start(controller) {
+        for (const chunk of chunks) controller.enqueue(new TextEncoder().encode(chunk));
+        controller.close();
+      },
+    });
+    const fetchMock = test.mock.method(globalThis, 'fetch', async () =>
+      new Response(stream, { headers: { 'content-type': 'application/x-ndjson' } }),
+    );
+    const stages: string[] = [];
+    const answer = await sendConversationMessage({ message: 'Course question' }, undefined, (event) => stages.push(event.stage));
+    assert.deepEqual(stages, ['library_search']);
+    assert.equal(answer.status, 'grounded_answer');
+    assert.equal(fetchMock.mock.callCount(), 1);
+  });
   it('uses a bounded runtime-configurable conversation deadline', () => {
     assert.strictEqual(DEFAULT_CONVERSATION_REQUEST_TIMEOUT_MS, 75_000);
     assert.strictEqual(normalizeConversationRequestTimeoutMs(90_000), 90_000);
@@ -140,7 +158,20 @@ describe('Conversational Client Payload & State Handling', () => {
     } satisfies ConversationResponse;
 
     assert.strictEqual(responseDetailLabel(response), 'Course details needed');
-    assert.deepStrictEqual(response.missing_context.map(missingContextLabel), ['term', 'section']);
+    assert.deepStrictEqual(response.missing_context.map(missingContextLabel), ['semester', 'section']);
+  });
+
+  it('fills the draft with one syllabus course or two comparison courses without replacing the question', () => {
+    const syllabus = 'What is the grading in the syllabus?';
+    const first = draftWithClarifiedCourse(syllabus, '', 'CDA 4240C', clarificationCourseLimit('SOURCE_SCOPE_AMBIGUOUS'));
+    assert.equal(draftWithClarifiedCourse(syllabus, first, 'MAP 3305', 1), syllabus + '\nFor: MAP 3305');
+    const comparison = 'Do these classes conflict?';
+    const one = draftWithClarifiedCourse(comparison, '', 'CDA 4240C', clarificationCourseLimit('EXCESS_SECTIONS_DETECTED'));
+    assert.equal(draftWithClarifiedCourse(comparison, one, 'MAP 3305', 2), comparison + '\nFor: CDA 4240C and MAP 3305');
+    const named = 'Can I take CDA4240C with another course?';
+    assert.equal(draftWithClarifiedCourse(named, '', 'CDA 4240C', 2), named);
+    assert.equal(draftWithClarifiedCourse(named, named, 'MAP 3305', 2), named + '\nFor: MAP 3305');
+    assert.equal(clarificationCourseLimit('MISSING_STUDENT_CONTEXT'), 0);
   });
 
   it('builds suggestions from the actual planner selection', () => {
@@ -167,6 +198,15 @@ describe('Conversational Client Payload & State Handling', () => {
     assert.deepStrictEqual(quickPromptsForSelection(map, sources), []);
   });
 
+  it('offers Banner prompts only for an exact selected section', () => {
+    const section = { course: 'CDA 4240C', section: '001', crn: '19067', term: 202608 };
+    assert.deepStrictEqual(quickPromptsForSelection([section], {}, true), [
+      'What topics are covered in CDA 4240C?',
+      'What grading information is in the syllabus for CDA 4240C?',
+    ]);
+    assert.deepStrictEqual(quickPromptsForSelection([{ ...section, crn: '' }], {}, true), []);
+  });
+
   it('offers topic and grading questions when exact syllabus discovery is available', () => {
     const map = [{ course: 'MAP 3305', section: '003', crn: '16355', term: 202608 }];
     const sources = { MAP3305: ['syllabus'] };
@@ -176,10 +216,20 @@ describe('Conversational Client Payload & State Handling', () => {
     ]);
   });
 
-  it('describes pending work without claiming unconfirmed completion', () => {
-    const messages = pendingMessagesForRequest('What grading information is in the syllabus?', 1);
-    assert.match(messages[1], /Looking for approved information/);
-    assert.doesNotMatch(messages.join(' '), /acquired|fetched|Gemini/);
+  it('shows only recognized progress stages and ignores completion diagnostics', () => {
+    assert.match(conversationProgressLabel('library_search') ?? '', /Searching the public syllabus library/);
+    assert.match(conversationProgressLabel('excerpt_fallback') ?? '', /cited source excerpts/);
+    assert.equal(conversationProgressLabel('complete'), undefined);
+  });
+
+  it('fills the skeleton from streamed stages without moving backwards on a repeated lookup', () => {
+    const stages = ['routing', 'source_queue', 'syllabus_fetch', 'source_cache', 'unknown', 'retrieval', 'complete'];
+    const steps = stages.map((_, index) => stages.slice(0, index + 1).reduce(advanceConversationProgress, 0));
+    assert.ok(steps[0] > 0 && steps[1] > steps[0] && steps[2] > steps[1]);
+    assert.equal(steps[3], steps[2]);
+    assert.equal(steps[4], steps[2]);
+    assert.ok(steps[5] > steps[4] && steps[5] < 100);
+    assert.equal(steps[6], 100);
   });
 
   it('stores only bounded display metadata for conversation history', () => {

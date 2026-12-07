@@ -45,5 +45,6 @@ __pycache__/
 
 # Local deployment folder
 /smartadvisor-vercel-clean/
+.venv/
 # Local development reports
 /.local-report/

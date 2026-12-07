@@ -35,6 +35,102 @@ def ask(message: str, evidence: list[dict], context: dict | None = None) -> dict
     return response.model_dump()
 
 
+def test_prefetched_syllabus_is_reused_by_normal_conversation(monkeypatch):
+    from fastapi.testclient import TestClient
+    from backend.api import app
+    from backend import conversational_router, source_cache
+
+    monkeypatch.setenv("SOURCE_PREFETCH_ENABLED", "true")
+    monkeypatch.setenv("SYLLABUS_ACQUISITION_ENABLED", "true")
+    monkeypatch.setenv("ACQUISITION_BROWSER_MODE", "headed")
+    monkeypatch.setenv("CATALOG_ACQUISITION_ENABLED", "false")
+    monkeypatch.setenv("RAG_GENERATION_MODE", "fallback")
+    monkeypatch.setattr(source_cache, "_cache", source_cache.OrderedDict())
+    evidence = record()
+    calls = []
+
+    def fake_acquire(*scope):
+        calls.append(scope)
+        return {"status": "acquired", "record": evidence, "request_count": 1}
+
+    monkeypatch.setattr(conversational_router, "acquire_exact_syllabus", fake_acquire)
+    client = TestClient(app)
+    selection = {"course": "COP 4331", "term": "202608", "section": "002"}
+    assert client.post("/conversation/prefetch", json=selection).json() == {
+        "status": "complete", "sources": {"syllabus": "acquired"},
+    }
+    result = client.post("/conversation", json={
+        "message": "What grading information is in the syllabus for COP 4331?",
+        "selected_sections": [selection],
+    }).json()
+    assert calls == [("COP4331", "202608", "002")]
+    assert result["status"] == "grounded_answer"
+    assert result["acquisition"]["cache_hit"] is True
+    assert result["acquisition"]["additional_source_acquisitions"] == 0
+    assert result["citations"]
+
+
+import pytest
+
+
+@pytest.mark.parametrize("requested_term", ["202608", "202701"])
+def test_unmapped_syllabus_discovery_reaches_real_parser_and_citation(monkeypatch, requested_term):
+    from fastapi.testclient import TestClient
+    from backend.api import app
+    from backend.syllabi import discovery, runtime
+
+    monkeypatch.setenv("SYLLABUS_ACQUISITION_ENABLED", "true")
+    monkeypatch.setenv("SYLLABUS_AUTO_DISCOVERY_ENABLED", "true")
+    monkeypatch.setenv("ACQUISITION_BROWSER_MODE", "headed")
+    monkeypatch.setenv("ACQUISITION_TEST_SYLLABUS_BUDGET", "1")
+    monkeypatch.setenv("SOURCE_PREFETCH_ENABLED", "false")
+    monkeypatch.setenv("RAG_GENERATION_MODE", "fallback")
+    monkeypatch.setattr(runtime, "_mapping", lambda *args: None)
+    monkeypatch.setattr(runtime, "claim_test_budget", lambda kind: {"allowed": kind == "syllabus", "enforced": True})
+    observed = []
+    slug = "/doc/fixture-discovered/Fall-2026-COP-4331-002-Object-Oriented-Design"
+    url = "https://fau.simplesyllabus.com" + slug + "?mode=view"
+
+    class Library:
+        def __init__(self, **kwargs): pass
+
+        def search(self, query, *, term_name, section, matches):
+            assert query == "COP 4331"
+            html = f'<a href="{slug}">View syllabus</a>'
+            assert bool(matches(html)) == (requested_term == "202608")
+            return {"status": "rendered", "html": html, "logical_navigations": 1}
+
+        def close(self): observed.append("library_closed")
+
+    class Document:
+        def __init__(self, **kwargs):
+            assert kwargs["document_id"] == "fixture-discovered"
+            self.last_html = FIXTURE.read_text(encoding="utf-8")
+            self.final_url = url
+
+        def navigate(self, target): assert target == url
+        def events(self): yield {"kind": "snapshot", "html": self.last_html, "final_url": self.final_url}
+        def close(self): observed.append("document_closed")
+
+    monkeypatch.setattr(runtime, "discover_exact_syllabus", lambda *scope: discovery.discover_exact_syllabus(*scope, instructor="Fixture", session_factory=Library))
+    monkeypatch.setattr(runtime, "PlaywrightSession", Document)
+    result = TestClient(app).post("/conversation", json={
+        "message": "What grading information is in the syllabus for COP 4331?",
+        "selected_sections": [{"course": "COP4331", "term": requested_term, "section": "002"}],
+    }).json()
+    assert observed == ["library_closed", "document_closed"]
+    assert result["status"] == "grounded_answer"
+    reference = requested_term != "202608"
+    assert result["acquisition"]["source_discovery"]["status"] == ("reference_source_selected" if reference else "exact_source_selected")
+    assert ("Reference syllabus only" in result["response_text"]) == reference
+    assert result["source_scope"]["term_id"] == requested_term
+    assert result["acquired_evidence"][0]["term_scope"]["term_id"] == "202608"
+    assert result["acquisition"]["additional_source_acquisitions"] == 1
+    assert result["acquisition"]["request_count"] == 2
+    assert result["citations"][0]["url"] == url
+    assert validate_session_records(result["acquired_evidence"])[1] == []
+
+
 class FixtureGenerationProvider(BaseRAGProvider):
     model_id = "offline-fixture-provider"
 
@@ -379,3 +475,97 @@ def test_conversation_exposes_final_and_probe_acquisition_statuses_separately(mo
     assert data["status"] == "acquisition_failed"
     assert data["acquisition"]["status"] == "course_identity_mismatch"
     assert data["acquisition"]["probe_status"] == "anonymous_full_document"
+
+
+def test_question_joins_inflight_prefetch_without_a_second_acquisition(monkeypatch):
+    from backend import source_cache
+
+    monkeypatch.setenv("SOURCE_PREFETCH_ENABLED", "true")
+    monkeypatch.setattr(source_cache, "_cache", source_cache.OrderedDict())
+    monkeypatch.setattr(source_cache, "_inflight", {})
+    key = ("syllabus", "COP4331", "202608", "002")
+    evidence = record()
+    acquisition_started = threading.Event()
+    joined = threading.Event()
+    release = threading.Event()
+    calls = []
+
+    def capture_progress(stage, outcome="started"):
+        if (stage, outcome) == ("source_queue", "joined"):
+            joined.set()
+
+    def acquire():
+        calls.append("acquire")
+        acquisition_started.set()
+        assert release.wait(5)
+        return {"status": "acquired", "record": evidence, "request_count": 1}
+
+    monkeypatch.setattr(source_cache, "progress", capture_progress)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        prefetch = pool.submit(source_cache.cached_source, key, acquire)
+        try:
+            assert acquisition_started.wait(5)
+            question = pool.submit(source_cache.cached_source, key, acquire)
+            assert joined.wait(5)
+        finally:
+            release.set()
+        assert prefetch.result(timeout=5)["request_count"] == 1
+        result = question.result(timeout=5)
+    assert calls == ["acquire"]
+    assert result["coalesced"] is True
+    assert result["application_acquisition_attempts"] == 0
+    assert source_cache.cached_source(key, acquire)["cache_hit"] is True
+
+
+def test_different_syllabus_waits_for_active_prefetch(monkeypatch):
+    from backend import conversational_router, source_cache
+
+    monkeypatch.setenv("SOURCE_PREFETCH_ENABLED", "true")
+    monkeypatch.setenv("SYLLABUS_ACQUISITION_ENABLED", "true")
+    monkeypatch.setenv("ACQUISITION_BROWSER_MODE", "headed")
+    monkeypatch.setenv("CATALOG_ACQUISITION_ENABLED", "false")
+    monkeypatch.setattr(source_cache, "_cache", source_cache.OrderedDict())
+    monkeypatch.setattr(source_cache, "_inflight", {})
+    monkeypatch.setattr(conversational_router, "syllabus_mapping", lambda *_: True)
+    prefetch_started = threading.Event()
+    same_source_joined = threading.Event()
+    other_source_waiting = threading.Event()
+    release_prefetch = threading.Event()
+    calls = []
+
+    def capture_progress(stage, outcome="started"):
+        if (stage, outcome) == ("source_queue", "joined"):
+            same_source_joined.set()
+        if (stage, outcome) == ("source_queue", "waiting_for_other_syllabus"):
+            other_source_waiting.set()
+
+    def acquire(course, term, section):
+        calls.append(section)
+        if section == "002":
+            prefetch_started.set()
+            assert release_prefetch.wait(5)
+            return {"status": "acquired", "record": record(), "request_count": 1}
+        return {"status": "no_exact_match", "request_count": 1}
+
+    monkeypatch.setattr(conversational_router, "progress", capture_progress)
+    monkeypatch.setattr(source_cache, "progress", capture_progress)
+    monkeypatch.setattr(conversational_router, "acquire_exact_syllabus", acquire)
+    scope = ("syllabus", "COP4331", "202608")
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        prefetched = pool.submit(
+            conversational_router.prefetch_section,
+            conversational_router.PrefetchSection(course="COP4331", term="202608", section="002"),
+        )
+        try:
+            assert prefetch_started.wait(5)
+            same_section = pool.submit(conversational_router._acquire_source, *scope, "002")
+            other_section = pool.submit(conversational_router._acquire_source, *scope, "003")
+            assert same_source_joined.wait(5)
+            assert other_source_waiting.wait(5)
+            assert calls == ["002"]
+        finally:
+            release_prefetch.set()
+        assert prefetched.result(timeout=5)["sources"]["syllabus"] == "acquired"
+        assert same_section.result(timeout=5)["coalesced"] is True
+        assert other_section.result(timeout=5)["status"] == "no_exact_match"
+    assert calls == ["002", "003"]

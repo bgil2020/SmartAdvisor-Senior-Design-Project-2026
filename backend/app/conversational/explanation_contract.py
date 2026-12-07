@@ -435,6 +435,11 @@ def _render_text(payload: ExplanationProviderPayload, current_text: str) -> str:
         return with_preference_note(text)
     if template == "no_alternative_sections":
         target = evidence.get("engine.target_section", "the target section")
+        limits = evidence.get("engine.schedule_limitations", [])
+        if limits:
+            return with_preference_note(
+                f"No verified alternatives can be offered for {target}. Limitation: {'; '.join(limits)}"
+            )
         return (
             f"No candidate alternatives were found for {target} in the loaded catalog snapshot. "
             "This does not establish current registration availability."

@@ -4,11 +4,11 @@ node_modules
 frontend/node_modules
 frontend/dist
 .pytest_cache
-__pycache__
-*.py[cod]
+**/__pycache__
+**/*.py[cod]
 .local-*
-.env
-.env.*
+**/.env
+**/.env.*
 logs
 docs/acquisition-evidence
 data/syllabi/raw
@@ -16,3 +16,9 @@ data/syllabi/candidates
 data/syllabi/browser-profile
 data/course_descriptions/raw
 data/course_descriptions/candidates
+env
+.worktrees
+backend/course_data/course_cache.json
+backend/course_data/parsed_courses.json
+backend/course_data/live_course_cache*.json
+backend/course_data/*.tmp

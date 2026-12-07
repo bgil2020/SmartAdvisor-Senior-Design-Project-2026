@@ -26,7 +26,7 @@ export function responseDetailLabel(response: ConversationResponse): string {
 }
 
 export function missingContextLabel(value: string): string {
-  return ({ course_code: 'course', term_id: 'term', section: 'section' } as Record<string, string>)[value] ?? value.replaceAll('_', ' ');
+  return ({ course_code: 'course', term_id: 'semester', section: 'section', crn: 'planner section' } as Record<string, string>)[value] ?? value.replaceAll('_', ' ');
 }
 
 function selectedCourses(sections: ConversationSectionContext[]): string[] {
@@ -42,6 +42,7 @@ function normalizedCourse(value: string): string {
 export function quickPromptsForSelection(
   sections: ConversationSectionContext[],
   informationSources?: InformationSourcesByCourse,
+  bannerSyllabusAvailable = false,
 ): string[] {
   const courses = selectedCourses(sections);
   if (courses.length === 0) {
@@ -51,13 +52,20 @@ export function quickPromptsForSelection(
       'What topics are covered in [COURSE]?',
     ];
   }
+  const hasBannerScope = (course: string) => {
+    if (!bannerSyllabusAvailable) return false;
+    const matches = sections.filter((item) => normalizedCourse(item.course) === normalizedCourse(course));
+    return matches.length === 1 && /^[0-9]{5}$/.test(matches[0].crn)
+      && /^[0-9]{6}$/.test(String(matches[0].term)) && /^[A-Za-z0-9]{1,4}$/.test(matches[0].section);
+  };
   if (courses.length === 1) {
     if (!informationSources) return [`What topics are covered in ${courses[0]}?`, `What grading information is in the syllabus for ${courses[0]}?`];
     const sources = informationSources[normalizedCourse(courses[0])] ?? [];
-    const hasCourseContentSource = sources.includes('course_description') || sources.includes('syllabus');
+    const hasSyllabus = sources.includes('syllabus') || hasBannerScope(courses[0]);
+    const hasCourseContentSource = sources.includes('course_description') || hasSyllabus;
     return [
       ...(hasCourseContentSource ? [`What topics are covered in ${courses[0]}?`] : []),
-      ...(sources.includes('syllabus') ? [`What grading information is in the syllabus for ${courses[0]}?`] : []),
+      ...(hasSyllabus ? [`What grading information is in the syllabus for ${courses[0]}?`] : []),
     ];
   }
   const prompts = [
@@ -65,24 +73,64 @@ export function quickPromptsForSelection(
     `Can I take ${courses[0]} and ${courses[1]} together?`,
   ];
   const firstSources = informationSources?.[normalizedCourse(courses[0])];
-  if (!informationSources || firstSources?.some((source) => source === 'course_description' || source === 'syllabus')) prompts.push(`What topics are covered in ${courses[0]}?`);
+  if (!informationSources || hasBannerScope(courses[0]) || firstSources?.some((source) => source === 'course_description' || source === 'syllabus')) prompts.push(`What topics are covered in ${courses[0]}?`);
   return prompts;
 }
 
-export function pendingMessagesForRequest(question: string, selectionCount: number): string[] {
-  const informational = /\b(syllabus|grading|grade|material|topics?|covered|learn|taught)\b/i.test(question);
-  const schedule = /\b(conflict|schedule|section|together)\b/i.test(question);
-  const middle = informational
-    ? selectionCount > 0
-      ? 'Looking for approved information for the selected course…'
-      : 'Resolving the course and its approved information source…'
-    : schedule
-      ? 'Running the schedule check against the selected sections…'
-      : 'Choosing the appropriate advising workflow…';
-  return [
-    selectionCount > 0 ? 'Checking your question and selected classes…' : 'Checking your question…',
-    middle,
-    'Validating the response and any supporting citations…',
-    'Finishing your answer…',
-  ];
+export function clarificationCourseLimit(responseCode: string): number {
+  if (responseCode === 'SOURCE_SCOPE_AMBIGUOUS') return 1;
+  if (['MISSING_COURSE_CODES', 'MISSING_SECOND_COURSE', 'EXCESS_SECTIONS_DETECTED'].includes(responseCode)) return 2;
+  return 0;
+}
+
+export function draftWithClarifiedCourse(question: string, draft: string, course: string, limit: number): string {
+  const prefix = `${question.trim()}\nFor: `;
+  const named = new Set([...question.matchAll(/\b([a-z]{3})[\s-]*(\d{4}[a-z]?)\b/gi)]
+    .map((match) => normalizedCourse(match[1] + match[2])));
+  const chosen = limit > 1 && draft.startsWith(prefix) ? draft.slice(prefix.length).split(' and ') : [];
+  if (chosen.includes(course) || named.has(normalizedCourse(course))) return draft || question;
+  const capacity = Math.max(1, limit - named.size);
+  const next = [...chosen.slice(0, capacity - 1), course];
+  return prefix + next.join(' and ');
+}
+
+export function conversationProgressLabel(stage: string): string | undefined {
+  switch (stage) {
+    case 'routing': return 'Checking your question…';
+    case 'source_cache': return 'Checking for available source evidence…';
+    case 'saved_source': return 'Using previously retrieved source evidence…';
+    case 'source_queue': return 'Waiting for a source lookup…';
+    case 'banner_syllabus': return 'Finding the syllabus for your selected section…';
+    case 'library_search': return 'Searching the public syllabus library…';
+    case 'syllabus_fetch': return 'Opening the syllabus…';
+    case 'catalog_fetch': return 'Opening the official catalog description…';
+    case 'source_validation': return 'Validating the source…';
+    case 'retrieval': return 'Finding the relevant passages…';
+    case 'generation': return 'Generating an answer…';
+    case 'answer_validation': return 'Checking the answer against its citations…';
+    case 'excerpt_fallback': return 'Preparing cited source excerpts…';
+  }
+}
+
+const conversationMilestones: Record<string, number> = {
+  routing: 8,
+  intent_parser: 16,
+  source_cache: 22,
+  source_queue: 28,
+  banner_syllabus: 38,
+  library_search: 38,
+  syllabus_fetch: 53,
+  catalog_fetch: 53,
+  source_validation: 69,
+  saved_source: 73,
+  source_result: 75,
+  retrieval: 80,
+  generation: 88,
+  excerpt_fallback: 92,
+  answer_validation: 96,
+  complete: 100,
+};
+
+export function advanceConversationProgress(previous: number, stage: string): number {
+  return Math.max(previous, conversationMilestones[stage] ?? 0);
 }

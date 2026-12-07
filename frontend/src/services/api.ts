@@ -60,16 +60,58 @@ export interface AlternativesResponse {
   count: number;
   alternatives: RawSectionRecord[];
 }
+export interface SubjectRecord {
+  code: string;
+  description: string;
+}
 
+export interface SubjectsResponse {
+  term: string;
+  search: string;
+  count: number;
+  subjects: SubjectRecord[];
+}
+
+export async function getSubjects(
+  term: string,
+  search: string
+): Promise<SubjectsResponse> {
+  const params = new URLSearchParams({
+    term,
+    search
+  });
+
+  const res = await fetch(
+    `${API_BASE_URL}/subjects?${params.toString()}`
+  );
+
+  return handleResponse<SubjectsResponse>(res);
+}
+
+export interface SemesterRecord {
+  code: string;
+  description: string;
+}
+
+export interface SemestersResponse {
+  count: number;
+  semesters: SemesterRecord[];
+}
+
+export async function getSemesters(): Promise<SemestersResponse> {
+  const res = await fetch(`${API_BASE_URL}/semesters`);
+  return handleResponse<SemestersResponse>(res);
+}
 export interface RuntimeConfigResponse {
   conversation_request_timeout_ms: number;
+  source_prefetch_enabled?: boolean;
+  banner_syllabus_available?: boolean;
 }
 
 export async function getRuntimeConfig(): Promise<RuntimeConfigResponse> {
   const res = await fetch(`${API_BASE_URL}/runtime-config`);
   return handleResponse<RuntimeConfigResponse>(res);
 }
-
 export interface CompatibilityRequest {
   student_id: string;
   proposed_courses: string[];
@@ -195,6 +237,24 @@ export async function getCourses(filters?: {
 /**
  * Fetch sections for a course using the supported query parameter `course`.
  */
+export interface SectionSearchFilters {
+  subject: string;
+  course_number?: string;
+  campus?: string;
+  instructor?: string;
+  keyword?: string;
+  modality?: string;
+  open_only?: boolean;
+}
+
+export async function searchSections(term: string, filters: SectionSearchFilters): Promise<SectionsResponse> {
+  const params = new URLSearchParams({ term });
+  for (const [key, value] of Object.entries(filters)) {
+    if (value) params.set(key, String(value));
+  }
+  return handleResponse(await fetch(`${API_BASE_URL}/sections/search?${params}`));
+}
+
 export async function getSections(
   course: string,
   filters?: { crn?: string; term?: string; modality?: string }
@@ -215,19 +275,25 @@ export async function getSections(
  */
 export async function getAlternatives(
   crn: string | number,
-  selectedCrns: (string | number)[]
+  selectedCrns: (string | number)[],
+  term: string,
+  courseCodes: string[]
 ): Promise<AlternativesResponse> {
   const params = new URLSearchParams();
+
   params.append('crn', String(crn));
+  params.append('term', term);
+  params.append('course_codes', courseCodes.join(','));
+
   if (selectedCrns.length > 0) {
     params.append('selected_crns', selectedCrns.map(String).join(','));
   }
 
   const url = `${API_BASE_URL}/alternatives?${params.toString()}`;
   const res = await fetch(url);
+
   return handleResponse<AlternativesResponse>(res);
 }
-
 /**
  * Evaluate workload and course combination compatibility via the backend engine.
  */
@@ -246,6 +312,7 @@ export async function checkCompatibility(
 }
 
 export interface ConversationRequest {
+  use_live_schedule?: boolean;
   message: string;
   student_id?: string | null;
   recent_difficulty?: number | null;
@@ -304,16 +371,70 @@ export interface ConversationResponse {
 export async function sendConversationMessage(
   payload: ConversationRequest,
   signal?: AbortSignal,
+  onProgress?: (event: ConversationProgress) => void,
 ): Promise<ConversationResponse> {
-  const url = `${API_BASE_URL}/conversation`;
-  const res = await fetch(url, {
+  const options: RequestInit = {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
     },
     body: JSON.stringify(payload),
     signal,
+  };
+  if (!onProgress) return handleResponse<ConversationResponse>(await fetch(`${API_BASE_URL}/conversation`, options));
+  const res = await fetch(`${API_BASE_URL}/conversation/stream`, options);
+  if (res.status === 404 || res.status === 405) {
+    return handleResponse<ConversationResponse>(await fetch(`${API_BASE_URL}/conversation`, options));
+  }
+  if (!res.ok) return handleResponse<ConversationResponse>(res);
+  if (!res.body || !res.headers.get('content-type')?.includes('application/x-ndjson')) {
+    throw new Error('Unexpected conversation response format');
+  }
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let pending = '';
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      pending += decoder.decode(value, { stream: true });
+      let newline = pending.indexOf('\n');
+      while (newline !== -1) {
+        const event = JSON.parse(pending.slice(0, newline));
+        pending = pending.slice(newline + 1);
+        if (event.type === 'progress') onProgress(event);
+        if (event.type === 'result') return event.response;
+        if (event.type === 'error') throw new Error('Conversation processing failed');
+        newline = pending.indexOf('\n');
+      }
+    }
+    throw new Error('Conversation ended before returning an answer');
+  } finally {
+    void reader.cancel().catch(() => {});
+    reader.releaseLock();
+  }
+}
+
+export interface ConversationProgress {
+  request_id: string;
+  stage: string;
+  outcome: string;
+  elapsed_ms: number;
+}
+
+export async function prefetchConversationSource(
+  section: import('../utils/planningSelection').ConversationSectionContext,
+  signal: AbortSignal,
+): Promise<{ status: string; sources?: Record<string, string> }> {
+  const res = await fetch(`${API_BASE_URL}/conversation/prefetch`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      course: section.course, term: String(section.term), section: section.section,
+      crn: /^[0-9]{5}$/.test(section.crn) ? section.crn : undefined,
+    }),
+    signal,
   });
-  return handleResponse<ConversationResponse>(res);
+  return handleResponse(res);
 }
 

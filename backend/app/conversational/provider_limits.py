@@ -17,6 +17,10 @@ class ProviderRequestBudgetExhausted(RuntimeError):
     """Raised before transport when a bounded live-test budget is exhausted."""
 
 
+class ProviderRequestBudgetConfigurationError(ValueError):
+    """Raised before transport when the test budget setting is invalid."""
+
+
 def gemini_max_output_tokens() -> int:
     raw = os.getenv("GEMINI_MAX_OUTPUT_TOKENS", str(DEFAULT_GEMINI_MAX_OUTPUT_TOKENS)).strip()
     value = int(raw)
@@ -46,9 +50,10 @@ def claim_provider_request(
     raw = os.getenv(budget_variable, "").strip()
     if not raw:
         return None
+    maximum = 6 if budget_variable == "GEMINI_TEST_REQUEST_BUDGET" else 3
+    if not raw.isascii() or not raw.isdecimal() or int(raw) > maximum:
+        raise ProviderRequestBudgetConfigurationError(f"{budget_variable} must be between 0 and {maximum}")
     limit = int(raw)
-    if not 1 <= limit <= 3:
-        raise ValueError(f"{budget_variable} must be between 1 and 3")
 
     with _budget_lock:
         if _budget_settings.get(budget_variable) != raw:

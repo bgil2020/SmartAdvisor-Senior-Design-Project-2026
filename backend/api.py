@@ -7,6 +7,12 @@ import pandas as pd
 import os
 from pathlib import Path
 from dotenv import load_dotenv
+from .course_data.banner_collector import SearchTooBroad, retrieve_courses
+from .course_data.course_parser import parse_courses
+from .course_data.scheduling_adapter import convert_section, get_live_scheduling_catalog
+from requests import RequestException
+from .course_data.semester_collector import retrieve_semesters
+from .course_data.subject_collector import retrieve_subjects
 
 # Load local environment variables from .env if present
 load_dotenv()
@@ -14,10 +20,11 @@ SERVE_FRONTEND = os.getenv("SMARTADVISOR_SERVE_FRONTEND", "false").strip().casef
 
 from .alternative_section_search import find_alternative_sections
 from .compatibility_router import router as compatibility_router
-from .conversational_router import router as conversational_router
+from .conversational_router import banner_syllabus_available, router as conversational_router
 from .logging_config import get_api_logger
 from .dars_router import router as dars_router
 from .information_sources import approved_information_sources
+from .source_cache import prefetch_enabled
 
 app = FastAPI(
     title="SmartAdvisor API",
@@ -183,6 +190,8 @@ def get_runtime_config():
     """Expose bounded public UI settings; never return credentials or feature secrets."""
     return {
         "conversation_request_timeout_ms": conversation_request_timeout_seconds() * 1000,
+        "source_prefetch_enabled": prefetch_enabled(),
+        "banner_syllabus_available": banner_syllabus_available(),
     }
 
 
@@ -259,7 +268,41 @@ def text_filter(dataframe, column, value):
         == value.strip().casefold()
     ]
 
+@app.get("/semesters")
+def get_semesters():
+    try:
+        semesters = retrieve_semesters()
 
+        return {
+            "count": len(semesters),
+            "semesters": semesters,
+        }
+
+    except Exception as error:
+        raise HTTPException(
+            status_code=503,
+            detail="Semester information is currently unavailable.",
+        ) from error
+@app.get("/subjects")
+def get_subjects(
+    term: str,
+    search: str = Query(..., min_length=2, max_length=50)
+):
+    try:
+        subjects = retrieve_subjects(term, search)
+
+        return {
+            "term": term,
+            "search": search,
+            "count": len(subjects),
+            "subjects": subjects
+        }
+
+    except Exception as error:
+        raise HTTPException(
+            status_code=503,
+            detail="Current subject information is unavailable."
+        ) from error
 @app.get("/courses")
 def get_courses(
     term: str | None = Query(default=None),
@@ -384,6 +427,49 @@ def get_courses(
     }
 
 
+@app.get("/sections/search")
+def search_sections(
+    term: str = Query(pattern=r"^[0-9]{6}$"),
+    subject: str = Query(pattern=r"^[A-Za-z]{3}$"),
+    course_number: str | None = Query(default=None, pattern=r"^[0-9]{4}[A-Za-z]?$"),
+    campus: str = Query(default="", max_length=80),
+    instructor: str = Query(default="", max_length=80),
+    keyword: str = Query(default="", max_length=120),
+    modality: str = Query(default="", max_length=80),
+    open_only: bool = False,
+):
+    """Search all bounded Banner pages for a subject, then apply section filters."""
+    subject = subject.upper()
+    number = (course_number or "").upper()
+    try:
+        sections = parse_courses(retrieve_courses(term, subject, number, max_sections=300))
+    except SearchTooBroad as error:
+        raise HTTPException(status_code=422, detail="Too many sections for this subject. Add a course number and search again.") from error
+    except (RequestException, ValueError, KeyError, TypeError) as error:
+        raise HTTPException(status_code=503, detail="Current section information is unavailable.") from error
+
+    filters = {"campus": campus.strip().casefold(), "delivery": modality.strip().casefold()}
+    instructor_words = instructor.casefold().split()
+    keyword_words = keyword.casefold().split()
+    records = []
+    for section in sections:
+        code = str(section.get("course_code") or "").replace(" ", "").upper()
+        if str(section.get("term")) != term or not code.startswith(subject) or (number and code != subject + number):
+            continue
+        if any(value not in (section.get(field) or "").casefold() for field, value in filters.items()):
+            continue
+        names = " ".join(section["instructors"]).casefold()
+        if not all(word in names for word in instructor_words):
+            continue
+        searchable = f"{code} {section['course_title']}".casefold()
+        if not all(word in searchable for word in keyword_words):
+            continue
+        if open_only and not (section["available_seats"] or 0) > 0:
+            continue
+        records.append(convert_section(section))
+    return {"count": len(records), "sections": records}
+
+
 @app.get("/sections")
 def get_sections(
     course: str | None = Query(default=None),
@@ -391,20 +477,37 @@ def get_sections(
     term: str | None = Query(default=None),
     modality: str | None = Query(default=None),
 ):
-    results = courses.copy()
+    if course and term:
+        try:
+            course = "".join(course.split()).upper()
 
-    if course:
-        course_column = require_column(
-            "COURSE",
-            "COURSE ID",
+            results = get_live_scheduling_catalog(
+                term,
+                [course],
+            )
+
+            results = results.drop(
+                columns=["MEETINGS"],
+                errors="ignore",
+            )
+
+        except Exception as error:
+            raise HTTPException(
+                status_code=503,
+                detail="Current course information is unavailable.",
+            ) from error
+
+    elif term:
+        raise HTTPException(
+            status_code=400,
+            detail="A course code is required for dynamic section retrieval.",
         )
 
-        results = text_filter(
-            results,
-            course_column,
-            course,
-        )
-
+    else:
+        results = courses.copy()
+    if course and not term:
+        wanted = "".join(course.split()).upper()
+        results = results[results["COURSE"].fillna("").astype(str).str.replace(r"\s+", "", regex=True).str.upper() == wanted]
     if crn:
         crn_column = require_column("CRN")
 
@@ -502,35 +605,52 @@ def get_sections(
 def get_alternatives(
     crn: str = Query(..., pattern=r"^[0-9]+$"),
     selected_crns: str | None = Query(default=None),
+    term: str | None = Query(default=None, pattern=r"^[0-9]{6}$"),
+    course_codes: str | None = Query(default=None),
 ):
-    selected = []
+    selected = [value.strip() for value in (selected_crns or "").split(",") if value.strip()]
+    if (term is None) != (course_codes is None):
+        raise HTTPException(status_code=400, detail="Provide both term and course codes for current section data.")
 
-    if selected_crns:
-        selected = [
-            value.strip()
-            for value in selected_crns.split(",")
-            if value.strip()
-        ]
+    catalog = courses
+    if term is not None:
+        requested_courses = list(dict.fromkeys(
+            "".join(code.split()).upper()
+            for code in (course_codes or "").split(",")
+            if code.strip()
+        ))
+        if not requested_courses:
+            raise HTTPException(status_code=400, detail="Course codes are required.")
+        try:
+            catalog = get_live_scheduling_catalog(term, requested_courses)
+        except Exception as error:
+            raise HTTPException(
+                status_code=503,
+                detail="Current course information is unavailable.",
+            ) from error
 
     try:
         alternatives = find_alternative_sections(
-            courses,
+            catalog,
             conflicted_crn=crn,
             selected_crns=selected,
             max_results=3,
         )
     except ValueError as error:
         raise HTTPException(
-            status_code=404,
+            status_code=404 if term is None else 422,
             detail=str(error),
-        )
+        ) from error
 
     records = []
 
     for section in alternatives:
         record = {}
 
-        for column in courses.columns:
+        for column in catalog.columns:
+            if column == "MEETINGS":
+                continue
+
             record[column] = clean_value(
                 section[column]
             )
@@ -540,16 +660,22 @@ def get_alternatives(
     if not records:
         return {
             "requested_crn": crn,
+            "term": term,
             "count": 0,
             "alternatives": [],
-            "message": "No non-conflicting alternative sections were found.",
+            "message": (
+                "No verified non-conflicting open alternatives "
+                "were found. Sections with unverified meeting "
+                "times are excluded."
+            ),
         }
 
     return {
         "requested_crn": crn,
+        "term": term,
         "count": len(records),
         "alternatives": records,
-        "message": "Alternative sections found.",
+        "message": "Verified non-conflicting alternatives found.",
     }
 
 

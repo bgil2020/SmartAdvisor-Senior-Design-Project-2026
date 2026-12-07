@@ -60,6 +60,11 @@ def verify_application_ui(app_url: str) -> int:
             browser = playwright.chromium.launch(headless=False)
             try:
                 page = browser.new_page()
+                # The combined planner loads Banner semesters on mount. Keep
+                # this browser smoke offline while exercising the real SPA.
+                page.route("**/semesters", lambda route: route.fulfill(json={
+                    "semesters": [{"code": "202608", "description": "Fall 2026"}],
+                }))
                 page.on("console", lambda message: console_errors.append(message.type) if message.type == "error" else None)
                 page.on("pageerror", lambda error: page_errors.append(str(error)[:240]))
                 try:

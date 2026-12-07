@@ -16,6 +16,9 @@ class JSONFormatter(logging.Formatter):
             "status_code": getattr(record, "status_code", None),
             "error_category": getattr(record, "error_category", None),
         }
+        if data["event"] == "conversation_progress":
+            for field in ("request_id", "stage", "outcome", "elapsed_ms"):
+                data[field] = getattr(record, field)
         return json.dumps(data)
 
 

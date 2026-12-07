@@ -40,8 +40,8 @@ def validate_record(record: Any) -> list[str]:
     for field in ("title", "document_text", "exact_source_text"):
         if not isinstance(record.get(field), str) or not record[field].strip(): errors.append(f"{field} must be non-empty text")
     parsed = urlparse(str(source.get("url", "")))
-    allowed_path = re.fullmatch(r"/(?:[a-z]{2}-[A-Z]{2}/)?doc/([^/]+)/.+", parsed.path)
-    if parsed.scheme != "https" or parsed.hostname != "fau.simplesyllabus.com" or not allowed_path:
+    allowed_path = re.fullmatch(r"/(?:[a-z]{2}-[A-Z]{2}/)?doc/([A-Za-z0-9_-]+)(?:/[^/]+)?", parsed.path)
+    if parsed.scheme != "https" or parsed.netloc != "fau.simplesyllabus.com" or not allowed_path:
         errors.append("source.url must be an allowed FAU Simple Syllabus document URL")
     elif allowed_path.group(1) != str(source.get("source_id", "")):
         errors.append("source.url document identity does not match source_id")

@@ -8,7 +8,13 @@ import SemesterHistory from './components/SemesterHistory';
 import { supabase, supabaseConfigured } from './lib/supabase';
 import {
   getCourses,
+  getSemesters,
+  type SemesterRecord,
+  getRuntimeConfig,
+  prefetchConversationSource,
   getSections,
+  searchSections,
+  type SectionSearchFilters,
   getAlternatives,
   checkCompatibility,
   matchedCourseCodes,
@@ -28,7 +34,7 @@ import {
 } from './utils/scheduleUtils';
 import { MOCK_SECTIONS } from './types/schedule';
 import { pathForView, viewFromPath, type AppView } from './utils/viewRouting';
-import { addSelectedSectionGroup, removeSelectedSection } from './utils/planningSelection';
+import { addSelectedSectionGroup, removeSelectedSection, toConversationSections } from './utils/planningSelection';
 
 // --- Supplied Synthetic Student Profiles (from Synthetic Profiles.xlsx) ---
 interface SyntheticProfile {
@@ -140,7 +146,7 @@ export default function App() {
       setChatSplitRatio(clamped);
       try {
         localStorage.setItem('smartadvisor_chat_split_ratio', String(Math.round(clamped)));
-      } catch {}
+      } catch { /* Keep the in-memory sizing. */ }
     };
 
     const handleMouseUp = () => {
@@ -167,7 +173,7 @@ export default function App() {
       setChatSplitRatio(clamped);
       try {
         localStorage.setItem('smartadvisor_chat_split_ratio', String(Math.round(clamped)));
-      } catch {}
+      } catch { /* Keep the in-memory sizing. */ }
     };
 
     const handleTouchEnd = () => {
@@ -187,7 +193,7 @@ export default function App() {
         const next = Math.max(25, prev - 3);
         try {
           localStorage.setItem('smartadvisor_chat_split_ratio', String(Math.round(next)));
-        } catch {}
+        } catch { /* Keep the in-memory sizing. */ }
         return next;
       });
     } else if (e.key === 'ArrowRight') {
@@ -196,7 +202,7 @@ export default function App() {
         const next = Math.min(75, prev + 3);
         try {
           localStorage.setItem('smartadvisor_chat_split_ratio', String(Math.round(next)));
-        } catch {}
+        } catch { /* Keep the in-memory sizing. */ }
         return next;
       });
     }
@@ -254,10 +260,13 @@ export default function App() {
   const [coursesError, setCoursesError] = useState<string | null>(null);
 
   const [selectedCourseCode, setSelectedCourseCode] = useState('');
+  const [sectionSearchActive, setSectionSearchActive] = useState(false);
   const [availableSections, setAvailableSections] = useState<RawSectionRecord[]>([]);
   const [loadingSections, setLoadingSections] = useState(false);
   const [sectionsError, setSectionsError] = useState<string | null>(null);
-
+const [semesters, setSemesters] = useState<SemesterRecord[]>([]);
+const [selectedTerm, setSelectedTerm] = useState('');
+const [semestersError, setSemestersError] = useState<string | null>(null);
   const [completedCourseHistory, setCompletedCourseHistory] =
     useState<{ course_code: string; semester: string }[]>([]);
 
@@ -276,6 +285,34 @@ export default function App() {
 
   // Student's proposed schedule of selected sections
   const [selectedSections, setSelectedSections] = useState<RawSectionRecord[]>([]);
+  const [prefetchTarget, setPrefetchTarget] = useState<ReturnType<typeof toConversationSections>[number]>();
+  const [runtimeConfig, setRuntimeConfig] = useState<Awaited<ReturnType<typeof getRuntimeConfig>>>();
+  useEffect(() => {
+    let active = true;
+    void getRuntimeConfig().then((config) => {
+      if (active) setRuntimeConfig(config);
+    }).catch(() => { /* Chat uses the default runtime settings. */ });
+    return () => { active = false; };
+  }, []);
+  const prefetchTargetStillSelected = Boolean(prefetchTarget && selectedSections.some(
+    (section) => String(section.CRN) === prefetchTarget.crn && String(section.TERM) === String(prefetchTarget.term),
+  ));
+  useEffect(() => {
+    if (!runtimeConfig?.source_prefetch_enabled || (supabaseConfigured && !accountId)
+      || !prefetchTarget || !prefetchTargetStillSelected
+      || !/^\d{6}$/.test(String(prefetchTarget.term)) || !prefetchTarget.section) return;
+    const controller = new AbortController();
+    const timer = window.setTimeout(async () => {
+      const started = performance.now();
+      try {
+        const result = await prefetchConversationSource(prefetchTarget, controller.signal);
+        if (import.meta.env.DEV) console.debug('[SmartAdvisor] source prefetch', result.status, result.sources, Math.round(performance.now() - started));
+      } catch {
+        if (!controller.signal.aborted && import.meta.env.DEV) console.debug('[SmartAdvisor] source prefetch failed');
+      }
+    }, 850);
+    return () => { window.clearTimeout(timer); controller.abort(); };
+  }, [accountId, runtimeConfig?.source_prefetch_enabled, prefetchTarget, prefetchTargetStillSelected]);
 
   // Demo toggle: show mock schedule data when desired
   const [showDemoSchedule, setShowDemoSchedule] = useState(false);
@@ -303,7 +340,36 @@ export default function App() {
   const [compatResult, setCompatResult] = useState<CompatibilityResponse | null>(null);
   const [loadingCompat, setLoadingCompat] = useState(false);
   const [compatError, setCompatError] = useState<string | null>(null);
+// --- Fetch available semesters from Banner ---
+useEffect(() => {
+  let isMounted = true;
 
+  getSemesters()
+    .then((res) => {
+      if (!isMounted) return;
+
+      setSemesters(res.semesters);
+
+      const defaultSemester = res.semesters.find(
+        (semester) => !semester.description.includes('View Only')
+      );
+
+      setSelectedTerm(defaultSemester?.code ?? '');
+    })
+    .catch((err: unknown) => {
+      if (!isMounted) return;
+
+      setSemestersError(
+        err instanceof Error
+          ? err.message
+          : 'Unable to retrieve semesters'
+      );
+    });
+
+  return () => {
+    isMounted = false;
+  };
+}, []);
   // --- Fetch distinct courses on load ---
   useEffect(() => {
     let isMounted = true;
@@ -392,28 +458,64 @@ export default function App() {
       : null;
   }, [accountId, selectedCourseCode, completedCourseHistory]);
 
+const handleSemesterChange = (term: string) => {
+  if (term === selectedTerm) return;
 
+  if (
+    selectedSections.length > 0 &&
+    !window.confirm(
+      'Changing semesters will clear your current selected schedule. Continue?'
+    )
+  ) {
+    return;
+  }
+
+  ++sectionsRequestIdRef.current;
+  ++alternativesRequestIdRef.current;
+
+  setSelectedTerm(term);
+  setSelectedCourseCode('');
+  setSectionSearchActive(false);
+  setAvailableSections([]);
+  setSelectedSections([]);
+  setSectionsError(null);
+  setLoadingSections(false);
+
+  setAlternativesTarget(null);
+  setAlternativesList([]);
+  setAlternativesError(null);
+  setLoadingAlternatives(false);
+
+  setCompatResult(null);
+  setCompatError(null);
+  setShowDemoSchedule(false);
+};
   // --- Fetch sections when course selected (with race condition prevention) ---
-  const handleSelectCourse = (courseCode: string) => {
+  const loadPlannerSections = (courseCode: string, filters?: SectionSearchFilters) => {
     const reqId = ++sectionsRequestIdRef.current;
+    setSectionSearchActive(Boolean(filters));
     setSelectedCourseCode(courseCode);
     setAvailableSections([]);
     setSectionsError(null);
 
-    if (!courseCode) {
+    if ((!courseCode && !filters) || !selectedTerm) {
       setLoadingSections(false);
       return;
     }
 
     setLoadingSections(true);
-    getSections(courseCode)
+
+    const request = filters ? searchSections(selectedTerm, filters) : getSections(courseCode, { term: selectedTerm });
+    request
       .then((res) => {
         if (reqId !== sectionsRequestIdRef.current) return;
         setAvailableSections(res.sections);
       })
       .catch((err: unknown) => {
         if (reqId !== sectionsRequestIdRef.current) return;
-        const msg = err instanceof Error ? err.message : 'Error fetching sections';
+        const msg = err instanceof Error
+          ? err.message
+          : 'Error fetching sections';
         setSectionsError(msg);
       })
       .finally(() => {
@@ -421,7 +523,10 @@ export default function App() {
           setLoadingSections(false);
         }
       });
-  };
+};
+
+  const handleSelectCourse = (courseCode: string) => loadPlannerSections(courseCode);
+  const handleSearchSections = (filters?: SectionSearchFilters) => loadPlannerSections('', filters);
 
   // --- Group raw available sections by CRN to preserve multi-meeting sections ---
   const groupedAvailableSections = useMemo(
@@ -438,6 +543,7 @@ export default function App() {
     }
     const updated = addSelectedSectionGroup(selectedSections, records);
     setSelectedSections(updated);
+    setPrefetchTarget(toConversationSections(records)[0]);
 
     // Invalidate open alternatives as selected schedule has changed
     if (alternativesTarget) {
@@ -487,7 +593,14 @@ export default function App() {
       )
     );
 
-    getAlternatives(target.CRN, otherCrns)
+        const courseCodes = Array.from(
+      new Set(
+        [target.COURSE, ...selectedSections.map((s) => s.COURSE)]
+          .map((code) => code.replace(/\s+/g, '').toUpperCase())
+      )
+    );
+
+    getAlternatives(target.CRN, otherCrns, selectedTerm, courseCodes)
       .then((res) => {
         if (reqId !== alternativesRequestIdRef.current) return;
         setAlternativesList(res.alternatives);
@@ -517,6 +630,7 @@ export default function App() {
     const filtered = selectedSections.filter((s) => String(s.CRN) !== targetCrnStr);
     const updated = [...filtered, ...newRecords];
     setSelectedSections(updated);
+    setPrefetchTarget(toConversationSections(newRecords)[0]);
     setAlternativesTarget(null);
     setAlternativesList([]);
     setAlternativesError(null);
@@ -719,6 +833,7 @@ onClick={async () => {
 
   setCompletedCourseHistory([]);
   setSelectedCourseCode('');
+  setSectionSearchActive(false);
   setAvailableSections([]);
   setSelectedSections([]);
   setHistoryVersion(previous => previous + 1);
@@ -768,11 +883,17 @@ onClick={async () => {
 )}
 
         <CoursePlanningWorkspace
+          semesters={semesters}
+          selectedTerm={selectedTerm}
+          semestersError={semestersError}
+          onSelectSemester={handleSemesterChange}
           courses={courses}
           loadingCourses={loadingCourses}
           coursesError={coursesError}
           selectedCourseCode={selectedCourseCode}
           onSelectCourse={handleSelectCourse}
+          onSearchSections={handleSearchSections}
+          sectionSearchActive={sectionSearchActive}
           courseWarning={courseWarning}
           availableSections={availableSections}
           loadingSections={loadingSections}
@@ -1624,16 +1745,22 @@ onClick={async () => {
           ref={chatWorkspaceRef}
           className="chat-workspace"
           data-testid="chat-workspace"
-          style={{ gridTemplateColumns: `${chatSplitRatio}% 10px minmax(320px, 1fr)` }}
+          style={{ gridTemplateColumns: `minmax(0, ${chatSplitRatio}fr) 10px minmax(320px, ${100 - chatSplitRatio}fr)` }}
         >
           <div className="chat-schedule-panel" aria-label="Course planning workspace">
             <CoursePlanningWorkspace
+              semesters={semesters}
+              selectedTerm={selectedTerm}
+              semestersError={semestersError}
+              onSelectSemester={handleSemesterChange}
               compact
               courses={courses}
               loadingCourses={loadingCourses}
               coursesError={coursesError}
               selectedCourseCode={selectedCourseCode}
               onSelectCourse={handleSelectCourse}
+              onSearchSections={handleSearchSections}
+              sectionSearchActive={sectionSearchActive}
               availableSections={availableSections}
               loadingSections={loadingSections}
               sectionsError={sectionsError}
@@ -1667,7 +1794,9 @@ onClick={async () => {
               defaultRecentCourses={compatRecentInput}
               selectedSections={selectedSections}
               informationSourcesByCourse={informationSourcesByCourse}
+              bannerSyllabusAvailable={runtimeConfig?.banner_syllabus_available}
               accountId={accountId}
+              configuredTimeoutMs={runtimeConfig?.conversation_request_timeout_ms}
               onOverrideHandoff={handleOverrideHandoff}
             />
           </div>

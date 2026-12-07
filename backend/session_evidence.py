@@ -146,8 +146,30 @@ def resolve_scope(message: str, explicit_courses: list[str], records: list[dict[
     if len(courses) != 1:
         return None, "Please specify the course code" if not courses else "Please specify which course you mean"
     course = courses[0]
+    context_course = normalize_course_code(str(context.get("course_code") or ""))
+    if context_course and context_course != course:
+        context = {}
     term = str(context.get("term_id") or "") or None
     section = str(context.get("section") or "") or None
+    seasons = {"spring": "01", "summer": "05", "fall": "08"}
+    typed_terms = {
+        year + seasons[season.lower()]
+        for season, year in re.findall(r"\b(spring|summer|fall)\s+(20[0-9]{2})\b", message, re.I)
+    }
+    typed_sections = {
+        value.upper() for value in re.findall(r"\b(?:section|sec\.?)\s+([A-Za-z]?[0-9]{1,3}[A-Za-z]?)\b", message, re.I)
+    }
+    if len(typed_terms) > 1 or len(typed_sections) > 1:
+        return None, "Please specify one semester and section for this syllabus lookup."
+    if typed_terms:
+        typed_term = typed_terms.pop()
+        if typed_term != term:
+            section = None
+        term = typed_term
+    if typed_sections:
+        section = typed_sections.pop()
+        if section.isdigit():
+            section = section.zfill(3)
     syllabus_scopes = {(identity(item)[1], identity(item)[2]) for item in records if identity(item)[0] == course and identity(item)[3] == "syllabus"}
     if not term and len({item[0] for item in syllabus_scopes}) == 1:
         term = next(iter(syllabus_scopes))[0]
