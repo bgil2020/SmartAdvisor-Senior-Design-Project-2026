@@ -292,10 +292,10 @@ export const ConversationalAssistant: React.FC<Props> = ({
     if (!loading) return undefined;
     const timer = window.setInterval(() => {
       setPendingSubStep((step) => step + 1);
-      setPendingProgress((current) => nudgeConversationProgress(current, pendingStage));
-    }, 2400);
+      setPendingProgress((current) => nudgeConversationProgress(current, pendingStage, pendingOutcome));
+    }, 3500);
     return () => window.clearInterval(timer);
-  }, [loading, pendingStage]);
+  }, [loading, pendingStage, pendingOutcome]);
   useEffect(() => {
     return () => { pendingRequest.current?.abort(); };
   }, []);
@@ -569,7 +569,7 @@ export const ConversationalAssistant: React.FC<Props> = ({
           }} /> : <><p>{entry.text}</p><small>Selection at send time: {describeSelectedSections(entry.selectionSnapshot ?? [])}</small></>}
         </article>)}
         {loading && (() => {
-          const pendingText = conversationProgressLabel(pendingStage, pendingOutcome, pendingSubStep) ?? 'Getting things started';
+          const pendingText = conversationProgressLabel(pendingStage, pendingOutcome, pendingSubStep) ?? 'Reviewing your question';
           return (
             <div className="chat-pending" role="status" aria-live="polite">
               <div className="pending-message">

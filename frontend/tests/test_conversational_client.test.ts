@@ -219,7 +219,7 @@ describe('Conversational Client Payload & State Handling', () => {
   it('shows friendly progress statements without trailing dots and ignores completion diagnostics', () => {
     const libraryLabel = conversationProgressLabel('library_search') ?? '';
     const fallbackLabel = conversationProgressLabel('excerpt_fallback') ?? '';
-    assert.match(libraryLabel, /Searching the syllabus library/);
+    assert.match(libraryLabel, /Searching the FAU syllabus library/);
     assert.match(fallbackLabel, /highlights from your syllabus/);
     assert.doesNotMatch(libraryLabel, /\.\.\.|…/);
     assert.doesNotMatch(fallbackLabel, /\.\.\.|…/);
@@ -227,9 +227,13 @@ describe('Conversational Client Payload & State Handling', () => {
   });
 
   it('cycles through progressive statements when loading a syllabus and advances across outcomes', () => {
-    const syllabusSteps = [0, 1, 2, 3].map((step) => conversationProgressLabel('syllabus_fetch', undefined, step));
-    assert.equal(new Set(syllabusSteps).size, 4);
+    const syllabusSteps = Array.from({ length: 10 }, (_, step) => conversationProgressLabel('syllabus_fetch', undefined, step));
+    assert.equal(new Set(syllabusSteps).size, 10);
     for (const label of syllabusSteps) assert.doesNotMatch(label ?? '', /\.\.\.|…/);
+
+    const joinedQueueSteps = Array.from({ length: 10 }, (_, step) => conversationProgressLabel('source_queue', 'joined', step));
+    assert.equal(new Set(joinedQueueSteps).size, 10);
+    for (const label of joinedQueueSteps) assert.doesNotMatch(label ?? '', /\.\.\.|…/);
 
     const discoveryEvents: Array<[string, string]> = [
       ['routing', 'started'],
@@ -254,6 +258,12 @@ describe('Conversational Client Payload & State Handling', () => {
     }
     const nudged = nudgeConversationProgress(milestones[milestones.length - 1], 'syllabus_fetch');
     assert.ok(nudged > milestones[milestones.length - 1] && nudged < 69);
+
+    let joinedProgress = advanceConversationProgressEvent(0, 'source_queue', 'joined');
+    for (let tick = 0; tick < 10; tick += 1) {
+      joinedProgress = nudgeConversationProgress(joinedProgress, 'source_queue', 'joined');
+    }
+    assert.ok(joinedProgress > 50 && joinedProgress <= 70);
   });
 
   it('fills the skeleton from streamed stages without moving backwards on a repeated lookup', () => {
