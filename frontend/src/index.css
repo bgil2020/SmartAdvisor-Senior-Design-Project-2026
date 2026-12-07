@@ -336,6 +336,7 @@ body.resizing-col-active, body.resizing-col-active * {
 .response-guidance { color: #075985; background: #f0f9ff; }
 .response-fallback, .response-missing { color: #854d0e; background: #fefce8; }
 .response-answer { margin: .7rem 0 0; max-width: 68ch; color: #17263c; font-size: .88rem; line-height: 1.6; }
+.response-comparison { white-space: pre-line; }
 .response-sources { margin-top: 1rem; padding-top: .75rem; border-top: 1px solid #e7edf5; }
 .response-sources-label { margin-bottom: .4rem; color: #475569; font-size: .68rem; font-weight: 700; }
 .response-citations { display: grid; gap: .4rem; margin: 0; padding-left: 1.4rem; font-size: .74rem; }

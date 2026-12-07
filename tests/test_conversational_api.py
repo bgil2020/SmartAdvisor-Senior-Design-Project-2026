@@ -50,6 +50,70 @@ def test_missing_student_context_does_not_execute_engine():
     assert data["actionable_guidance"] is not None
 
 
+def test_planner_compatibility_compares_exact_syllabi_and_meeting_times(monkeypatch):
+    import pandas as pd
+    from backend import conversational_router
+    from backend.rag import service
+    from backend.rag.generation import GroundedProposal
+
+    monkeypatch.setenv("CONVERSATIONAL_PARSER_MODE", "deterministic")
+    monkeypatch.setenv("RAG_GENERATION_MODE", "fallback")
+    sections = [
+        {"course": "CAP4773", "section": "003", "crn": "19409", "term": "202701"},
+        {"course": "MAP3305", "section": "001", "crn": "15394", "term": "202701"},
+    ]
+    catalog = pd.DataFrame([
+        {"COURSE": "CAP4773", "SECT": "003", "CRN": 19409, "TERM": 202701,
+         "DAYS": "W", "BEG TIME": "04:00 PM", "END TIME": "06:50 PM", "METHOD": "In Person"},
+        {"COURSE": "MAP3305", "SECT": "001", "CRN": 15394, "TERM": 202701,
+         "DAYS": "MWF", "BEG TIME": "12:00 PM", "END TIME": "12:50 PM", "METHOD": "In Person"},
+    ])
+    monkeypatch.setattr(conversational_router, "get_live_scheduling_catalog", lambda *_: catalog)
+
+    def syllabus(course, section, topics):
+        return {
+            "record_id": f"{course}-{section}", "record_category": "syllabus",
+            "course_code": course, "term_scope": {"term_id": "202701", "term_name": "Spring 2027"},
+            "section_scope": {"section": section}, "title": course,
+            "source": {"url": f"https://fau.simplesyllabus.com/doc/{course}"},
+            "content_sha256": "0" * 64,
+            "academic_sections": [{"heading": "Course Topical Outline", "locator": "heading:Course Topical Outline", "text": topics}],
+        }
+
+    records = [
+        syllabus("CAP4773", "003", "Data wrangling and regression."),
+        syllabus("MAP3305", "001", "Differential equations and Laplace transforms."),
+        syllabus("MAP3305", "004", "Unrelated section content."),
+    ]
+    monkeypatch.setattr(conversational_router, "validate_session_records", lambda _: (records, []))
+    payload = {"message": "Can I take CAP4773 and MAP3305 together?", "selected_sections": sections, "use_live_schedule": True}
+    data = client.post("/conversation", json=payload).json()
+    assert data["response_code"] == "PLANNER_COURSE_COMPARISON", data
+    assert "Data wrangling" in data["response_text"]
+    assert "Laplace transforms" in data["response_text"]
+    assert "Unrelated section" not in data["response_text"]
+    assert data["engine_result"]["has_conflict"] is False
+    assert {(citation["course_code"], citation["section"]) for citation in data["citations"]} == {
+        ("CAP4773", "003"), ("MAP3305", "001"),
+    }
+    catalog.loc[1, ["BEG TIME", "END TIME"]] = ["04:30 PM", "05:20 PM"]
+    conflict = client.post("/conversation", json=payload).json()
+    assert conflict["engine_result"]["has_conflict"] is True
+    assert "meeting-time conflict" in conflict["response_text"]
+
+    class TopicProvider:
+        def generate(self, question, evidence):
+            assert "do not establish dated or weekly coverage" in question
+            assert {item.course_code for item in evidence} == {"CAP4773", "MAP3305"}
+            return GroundedProposal(answer="The syllabi describe different main topics.",
+                                    cited_source_ids=[item.chunk_id for item in evidence])
+
+    monkeypatch.setattr(service, "provider_from_environment", TopicProvider)
+    generated = client.post("/conversation", json=payload).json()
+    assert generated["generation_source"] == "provider"
+    assert "do not verify when shared topics are taught" in generated["response_text"]
+
+
 def test_advisor_escalation_does_not_execute_engine():
     """Requests requiring official university action are escalated without engine execution."""
     payload = {"message": "Can you register me for COP 3530?"}

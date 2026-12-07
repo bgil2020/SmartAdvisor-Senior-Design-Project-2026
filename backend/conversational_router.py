@@ -19,7 +19,7 @@ from backend.session_evidence import (
 )
 from backend.app.conversational.entity_extractor import extract_course_codes
 from backend.rag.grade_relationships import requested_letter_grade
-from backend.rag.service import answer_information_records
+from backend.rag.service import answer_information_records, compare_syllabus_topics
 from backend.course_descriptions.runtime import acquire_exact_course_description, _mapping as catalog_mapping
 from backend.syllabi.playwright_driver import acquisition_browser_mode
 from backend.syllabi.runtime import acquire_exact_syllabus, _mapping as syllabus_mapping
@@ -566,6 +566,87 @@ def _resolved_message_courses(
     return grounded
 
 
+def _planner_course_comparison(req, courses, entities):
+    attached = req.selected_sections or req.sections or []
+    by_course = {}
+    for item in attached:
+        if not isinstance(item, dict):
+            continue
+        course = normalize_course_code(str(item.get("course") or ""))
+        term = str(item.get("term") or req.term or "")
+        section = str(item.get("section") or "").strip().upper()
+        crn = str(item.get("crn") or "")
+        if course in courses and re.fullmatch(r"\d{6}", term) and section and re.fullmatch(r"\d{5}", crn):
+            by_course.setdefault(course, set()).add((term, section, crn))
+    for pair in entities.get("course_section_pairs") or []:
+        course = normalize_course_code(pair["course"])
+        wanted = str(pair["section"]).upper().lstrip("0")
+        if course in by_course:
+            by_course[course] = {item for item in by_course[course] if item[1].lstrip("0") == wanted}
+    base = {"target_handler": HANDLER_COMPATIBILITY, "extracted_courses": courses}
+    if len(courses) != 2 or any(len(by_course.get(course, ())) != 1 for course in courses):
+        return {**base, "status": "clarification", "disposition": DISPOSITION_CLARIFY, "safe_to_route": False,
+                "response_code": "PLANNER_COMPARISON_NEEDS_SECTIONS",
+                "response_text": "Select one section for each of the two courses in the planner, then ask again."}
+    scopes = {course: next(iter(by_course[course])) for course in courses}
+    terms = {scope[0] for scope in scopes.values()}
+    if len(terms) != 1:
+        return {**base, "status": "clarification", "disposition": DISPOSITION_CLARIFY, "safe_to_route": False,
+                "response_code": "PLANNER_COMPARISON_NEEDS_SECTIONS",
+                "response_text": "Select sections from the same semester to compare their meeting times and syllabus topics."}
+    term = next(iter(terms))
+    schedule = {}
+    try:
+        catalog = get_live_scheduling_catalog(term, courses)
+        identifiers = [{"course": course, "section": section, "crn": crn}
+                       for course, (_, section, crn) in scopes.items()]
+        checked = evaluate_schedule_conflict(catalog, *identifiers, term=term)
+        if checked.get("success"):
+            schedule = checked
+    except (ValueError, RuntimeError):
+        pass
+
+    valid, evidence_errors = validate_session_records(req.session_evidence)
+    records, acquired = [], []
+    for course, (_, section, crn) in scopes.items():
+        matching = [
+            record for record in matching_records(valid, course_code=course, term_id=term, section=section)
+            if record["record_category"] == "syllabus"
+        ]
+        if matching:
+            records.append(matching[0])
+        elif _source_enabled("syllabus"):
+            tracked = syllabus_mapping(course, term, section)
+            if tracked or _banner_lookup_enabled() or os.getenv("SYLLABUS_AUTO_DISCOVERY_ENABLED", "").casefold() == "true":
+                result = _acquire_source("syllabus", course, term, section,
+                                         crn=crn if not tracked and _banner_lookup_enabled() else None)
+                record = result.get("record")
+                if (
+                    result.get("status") == "acquired" and record and record["record_category"] == "syllabus"
+                    and result.get("source_discovery", {}).get("status") != "reference_source_selected"
+                    and matching_records([record], course_code=course, term_id=term, section=section)
+                ):
+                    records.append(record)
+                    acquired.append(record)
+    comparison = compare_syllabus_topics(records)
+    if schedule.get("has_conflict") is True:
+        timing = f"The selected sections have a meeting-time conflict on {schedule.get('shared_days') or 'a shared meeting day'}."
+    elif schedule.get("has_conflict") is False:
+        timing = "The verified meeting times do not conflict."
+    else:
+        timing = "I could not verify whether the selected sections’ meeting times conflict."
+    if schedule and not schedule.get("is_uncertain"):
+        for row in (schedule["section_1"], schedule["section_2"]):
+            timing += f" {row['course']} section {row['section']} meets {row['days']} {row['time']}." if row.get("days", "").strip() else ""
+    return {**base, "status": "grounded_answer" if comparison.sources else "engine_executed" if schedule else "engine_unavailable",
+            "disposition": DISPOSITION_ROUTE_CORE, "response_code": "PLANNER_COURSE_COMPARISON",
+            "response_text": f"Topics and topic timing\n{comparison.answer}\n\nMeeting times\n{timing}",
+            "safe_to_route": True, "engine_executed": bool(schedule), "engine_result": schedule or None,
+            "citations": comparison.sources, "acquired_evidence": acquired,
+            "rag_executed": bool(comparison.sources), "generation_source": comparison.generation_source,
+            "explanation_limitations": evidence_errors}
+
+
 def _handle_conversation(req: ConversationRequest):
     """
     Evaluates student prompt using conversational parser (deterministic or hybrid Gemini)
@@ -669,6 +750,8 @@ def _handle_conversation(req: ConversationRequest):
         kwargs.setdefault("fallback_used", fallback_used)
         kwargs.setdefault("fallback_reason", fallback_reason)
         kwargs.setdefault("model_id", model_id)
+        if kwargs.get("response_code") == "PLANNER_COURSE_COMPARISON":
+            return ConversationResponse(**kwargs)
         if kwargs.get("status") == "general_chat":
             kwargs.setdefault(
                 "disclaimer",
@@ -1109,6 +1192,8 @@ def _handle_conversation(req: ConversationRequest):
     if disposition == DISPOSITION_ROUTE_CORE:
         # A. Course Compatibility Engine Handoff
         if target_handler == HANDLER_COMPATIBILITY:
+            if req.use_live_schedule or req.selected_sections is not None:
+                return _build_response(**_planner_course_comparison(req, extracted_courses, entities))
             # Check required student workload context
             missing_context = []
             if not req.student_id:

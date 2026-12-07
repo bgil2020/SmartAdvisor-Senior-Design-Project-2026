@@ -1092,6 +1092,10 @@ def test_router_resolves_selected_course_references_across_queries_even_if_llm_l
     assert ambig["status"] == "clarification"
 
     # Compatibility query using partial names ('mac and cda') resolves both selected courses.
+    def unavailable_schedule(*_):
+        raise RuntimeError("Offline schedule unavailable")
+
+    monkeypatch.setattr(conversational_router, "get_live_scheduling_catalog", unavailable_schedule)
     monkeypatch.setattr(conversational_router, "parse_query", lambda message, context=None: CanonicalParsingResult(
         raw_message=message, intent=INTENT_COURSE_COMPATIBILITY, course_codes=[],
         parser_source="llm", needs_clarification=True, missing_fields=["course_codes"],
@@ -1101,7 +1105,8 @@ def test_router_resolves_selected_course_references_across_queries_even_if_llm_l
         "selected_sections": selected,
         "student_id": "Z24567901", "work_hours": 10, "recent_difficulty": 2, "satisfied_with_performance": "yes",
     }).json()
-    assert compat["status"] == "engine_executed", compat
+    assert compat["response_code"] == "PLANNER_COURSE_COMPARISON", compat
+    assert "could not verify whether" in compat["response_text"]
     assert set(compat["extracted_courses"]) == {"MAC2313", "CDA4240C"}
 
 

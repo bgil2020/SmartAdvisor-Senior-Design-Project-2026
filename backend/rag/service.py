@@ -225,3 +225,61 @@ def answer_information_records(
         retriever=LexicalRetriever(chunks),
         provider=provider,
     )
+
+
+def compare_syllabus_topics(records: list[dict[str, Any]]) -> RAGResult:
+    """Compare topical evidence from both exact sections, independent of meeting times."""
+    evidence = []
+    for record in records:
+        chunks = [
+            EvidenceChunk.model_validate(chunk)
+            for chunk in chunks_from_record(record)
+            if re.search(r"topic|outline|description|objective|learning outcome|schedule|calendar|weekly", chunk["locator"], re.I)
+        ]
+        chunks.sort(key=lambda item: not bool(re.search(r"schedule|calendar|weekly|outline|topic", item.locator, re.I)))
+        evidence.extend(RetrievedEvidence(**chunk.model_dump(), score=0, matched_terms=[]) for chunk in chunks[:3])
+    courses = {item.course_code for item in evidence}
+    if len(courses) < 2:
+        answer = "I could not verify topic overlap because topical evidence was unavailable for one or both exact sections."
+    else:
+        progress("retrieval")
+        calendar_courses = {
+            item.course_code for item in evidence
+            if re.search(r"\bweek\s+\d{1,2}\b|\b\d{1,2}/\d{1,2}\b|\b(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:tember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\s+\d{1,2}\b", item.text, re.I)
+        }
+        timing_prompt = (
+            "Only report overlapping weeks or dates if both excerpts explicitly tie the same topic to that timing."
+            if calendar_courses == courses else
+            "Compare topic content only. The excerpts do not establish dated or weekly coverage for both courses."
+        )
+        try:
+            provider = provider_from_environment()
+            if provider is not None:
+                progress("generation")
+                proposal = provider.generate(
+                    "Compare the topics covered in these two syllabi. Briefly state the main topics of each course, "
+                    "then identify meaningful shared topics or say that no clear overlap is documented. "
+                    f"{timing_prompt} Do not make claims about meeting conflicts or enrollment.",
+                    evidence,
+                )
+                progress("answer_validation")
+                cited_ids = _normalize_cited_source_ids(proposal.cited_source_ids, evidence)
+                known = {item.chunk_id: item for item in evidence}
+                if set(cited_ids) <= known.keys() and {known[key].course_code for key in cited_ids} == courses:
+                    missing_markers = " ".join(f"[{key}]" for key in cited_ids if f"[{key}]" not in proposal.answer)
+                    answer = f"{proposal.answer} {missing_markers}".strip()
+                    if calendar_courses != courses:
+                        answer += "\nThe syllabus excerpts do not verify when shared topics are taught."
+                    return RAGResult(status="answered", answer=answer, generation_source="provider",
+                                     sources=[_source(known[key]) for key in cited_ids])
+        except Exception:
+            progress("excerpt_fallback", "comparison_provider_unavailable")
+        excerpts = []
+        for course in sorted(courses):
+            item = next(item for item in evidence if item.course_code == course)
+            text = re.sub(r"\s+", " ", item.text).strip()
+            excerpt = text if len(text) <= 350 else text[:350].rsplit(" ", 1)[0] + "…"
+            excerpts.append(f"{course} — {excerpt} [{item.chunk_id}]")
+        answer = "\n".join([*excerpts, "Topic overlap and its timing could not be reliably verified from these excerpts alone."])
+    return RAGResult(status="answered", answer=answer, generation_source="source_excerpt_fallback",
+                     sources=[_source(item) for item in evidence])

@@ -12,6 +12,7 @@ export function normalizeConversationRequestTimeoutMs(value: unknown): number {
 }
 
 export function responseDetailLabel(response: ConversationResponse): string {
+  if (response.response_code === 'PLANNER_COURSE_COMPARISON') return 'Course topics and meeting times';
   if (response.response_code === 'SOURCE_SCOPE_INCOMPLETE' || response.response_code === 'SOURCE_SCOPE_AMBIGUOUS') {
     return 'Course details needed';
   }

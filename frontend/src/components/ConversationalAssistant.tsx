@@ -136,6 +136,7 @@ function AssistantResponse({ entry, isLatest, onChooseCourse, onTypeTick }: {
   });
   if (!response) return <p>{entry.text}</p>;
   const grounded = response.status === 'grounded_answer';
+  const plannerComparison = response.response_code === 'PLANNER_COURSE_COMPARISON';
   const generalChat = response.status === 'general_chat';
   const selection = entry.selectionSnapshot ?? [];
   const usedSelectedSchedule = response.target_handler === 'scheduling_engine' && selection.length > 0;
@@ -148,7 +149,7 @@ function AssistantResponse({ entry, isLatest, onChooseCourse, onTypeTick }: {
         <span className={`response-status response-${response.status}`}>{responseStatusLabel(response)}</span>
         {!grounded && <span>{responseDetailLabel(response)}</span>}
       </div>
-      <p className={grounded || generalChat ? 'response-answer' : undefined}>
+      <p className={plannerComparison ? 'response-answer response-comparison' : grounded || generalChat ? 'response-answer' : undefined}>
         {displayedAnswer}
         {typing && <span className="typing-cursor" aria-hidden="true" />}
       </p>
@@ -428,7 +429,7 @@ export const ConversationalAssistant: React.FC<Props> = ({
       term: (sourceContext?.term_id ?? manualTerm) || selectedTerm,
       use_live_schedule: selectionSnapshot.length > 0,
       sections: selectionSnapshot.length > 0 ? selectionSnapshot : undefined,
-      selected_sections: selectionSnapshot.length > 0 ? selectionSnapshot : undefined,
+      selected_sections: selectionSnapshot,
       session_evidence: sessionEvidence,
       session_context: sourceContext ?? (manualTerm || sourceSection.trim() ? { course_code: '', term_id: manualTerm ? String(manualTerm) : null, section: sourceSection.trim() || null } : selectedSourceContext),
       conversation_history: recentHistory.length > 0 ? recentHistory : undefined,
