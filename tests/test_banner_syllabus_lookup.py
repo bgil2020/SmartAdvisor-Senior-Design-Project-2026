@@ -82,10 +82,15 @@ def test_banner_resolver_is_scoped_and_bounded(tab, redirect, status, count):
         assert result["mapping"] is None
 
 
-@pytest.mark.parametrize("final_host", ["fau.simplesyllabus.com", "untrusted.example"])
-def test_conversation_uses_banner_and_cites_final_validated_document(monkeypatch, final_host):
+@pytest.mark.parametrize(("final_host", "prefetch"), [
+    ("fau.simplesyllabus.com", False),
+    ("fau.simplesyllabus.com", True),
+    ("untrusted.example", False),
+])
+def test_conversation_uses_banner_and_cites_final_validated_document(monkeypatch, final_host, prefetch):
     from fastapi.testclient import TestClient
 
+    from backend import source_cache
     from backend.api import app
     from backend.syllabi import runtime
 
@@ -96,6 +101,8 @@ def test_conversation_uses_banner_and_cites_final_validated_document(monkeypatch
         "SESSION_EVIDENCE_SIGNING_KEY": "offline-banner-fixture-signing-key-only",
     }.items():
         monkeypatch.setenv(name, value)
+    monkeypatch.setenv("SOURCE_PREFETCH_ENABLED", str(prefetch).lower())
+    monkeypatch.setattr(source_cache, "_cache", source_cache.OrderedDict())
     session = Session()
     monkeypatch.setattr(runtime, "resolve_banner_syllabus", lambda *args: banner_lookup.resolve_banner_syllabus(
         *args, session_factory=lambda: session,
@@ -118,9 +125,15 @@ def test_conversation_uses_banner_and_cites_final_validated_document(monkeypatch
 
     monkeypatch.setattr(runtime, "PlaywrightSession", Browser)
     monkeypatch.setattr(runtime, "probe_browser_session", probe)
-    result = TestClient(app).post("/conversation", json={
+    client = TestClient(app)
+    selection = {"course": "CDA4240C", "term": "202608", "section": "001", "crn": "19067"}
+    if prefetch:
+        assert client.post("/conversation/prefetch", json=selection).json() == {
+            "status": "complete", "sources": {"syllabus": "acquired"},
+        }
+    result = client.post("/conversation", json={
         "message": "What grading information is in the syllabus for CDA 4240C?",
-        "selected_sections": [{"course": "CDA4240C", "term": "202608", "section": "001", "crn": "19067"}],
+        "selected_sections": [selection],
     }).json()
 
     if final_host != "fau.simplesyllabus.com":
@@ -131,6 +144,8 @@ def test_conversation_uses_banner_and_cites_final_validated_document(monkeypatch
 
     assert result["status"] == "grounded_answer", result.get("acquisition")
     assert result["acquisition"]["status"] == "acquired"
-    assert result["acquisition"]["request_count"] == 6
-    assert result["acquisition"]["additional_source_acquisitions"] == 1
+    assert result["acquisition"]["request_count"] == (0 if prefetch else 6)
+    assert result["acquisition"]["additional_source_acquisitions"] == (0 if prefetch else 1)
+    assert result["acquisition"].get("cache_hit", False) is prefetch
+    assert len(session.calls) == 5
     assert result["citations"][0]["url"] == Browser.final_url + "?mode=view"

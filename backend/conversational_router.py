@@ -220,6 +220,11 @@ class PrefetchSection(BaseModel):
     course: str = Field(min_length=1, max_length=16)
     term: str = Field(pattern=r"^\d{6}$")
     section: str = Field(pattern=r"^[A-Za-z0-9]{1,4}$")
+    crn: str | None = Field(default=None, pattern=r"^[0-9]{5}$")
+
+
+def _banner_lookup_enabled() -> bool:
+    return os.getenv("SYLLABUS_BANNER_LOOKUP_ENABLED", "false").casefold() == "true"
 
 
 def _source_enabled(category: str) -> bool:
@@ -238,7 +243,7 @@ def _acquire_source(category, course, term=None, section=None, *, crn=None):
     else:
         acquire = lambda: acquire_exact_syllabus(course, term, section, **({"crn": crn} if crn else {}))
         key = (category, course, term, section) if not crn else (category, course, term, section, crn)
-    return cached_source(key, acquire) if _source_enabled(category) else acquire()
+    return cached_source(key, acquire, wait_seconds=70 if crn else 50) if _source_enabled(category) else acquire()
 
 
 def _log_source_progress(endpoint, request_id, stage, outcome, elapsed_ms):
@@ -260,13 +265,17 @@ def prefetch_section(req: PrefetchSection):
         outcomes = {}
         if _source_enabled("course_description") and catalog_mapping(course):
             outcomes["course_description"] = _acquire_source("course_description", course)["status"]
-        if not foreground_active() and _source_enabled("syllabus") and syllabus_mapping(course, req.term, req.section):
+        if foreground_active() or not _source_enabled("syllabus"):
+            return {"status": "complete", "sources": outcomes}
+        tracked = syllabus_mapping(course, req.term, req.section)
+        crn = req.crn if not tracked and _banner_lookup_enabled() else None
+        if tracked or crn:
             request_id = uuid4().hex
             started = monotonic()
             endpoint = "/conversation/prefetch"
             _log_source_progress(endpoint, request_id, "syllabus_prefetch", "started", 0)
             try:
-                outcome = _acquire_source("syllabus", course, req.term, req.section)
+                outcome = _acquire_source("syllabus", course, req.term, req.section, crn=crn)
             except Exception:
                 _log_source_progress(endpoint, request_id, "syllabus_prefetch", "error",
                                      round((monotonic() - started) * 1000))
@@ -474,7 +483,7 @@ def _handle_conversation(req: ConversationRequest):
         mapped_syllabus = exact_scope and _source_enabled("syllabus") and syllabus_mapping(
             scope["course_code"], scope["term_id"], scope["section"],
         )
-        banner_enabled = os.getenv("SYLLABUS_BANNER_LOOKUP_ENABLED", "false").casefold() == "true"
+        banner_enabled = _banner_lookup_enabled()
         syllabus_question = syllabus_specific or (
             not retained_description and (retained_syllabus or (
                 not catalog_available and (automatic_syllabus or mapped_syllabus or (banner_enabled and selected_context and exact_scope))

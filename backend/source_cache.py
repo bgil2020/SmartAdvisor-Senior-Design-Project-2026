@@ -38,7 +38,7 @@ def foreground_active():
         return _foreground_count > 0
 
 
-def cached_source(key, acquire):
+def cached_source(key, acquire, *, wait_seconds=50):
     if not prefetch_enabled():
         return acquire()
 
@@ -61,7 +61,7 @@ def cached_source(key, acquire):
     if not owner:
         progress("source_queue", "joined")
         try:
-            result = future.result(timeout=50)
+            result = future.result(timeout=wait_seconds)
         except TimeoutError:
             return {"status": "source_queue_timeout", "request_count": 0}
         if result.get("record"):

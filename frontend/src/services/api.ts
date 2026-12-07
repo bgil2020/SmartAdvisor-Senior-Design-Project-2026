@@ -410,7 +410,10 @@ export async function prefetchConversationSource(
   const res = await fetch(`${API_BASE_URL}/conversation/prefetch`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ course: section.course, term: String(section.term), section: section.section }),
+    body: JSON.stringify({
+      course: section.course, term: String(section.term), section: section.section,
+      crn: /^[0-9]{5}$/.test(section.crn) ? section.crn : undefined,
+    }),
     signal,
   });
   return handleResponse(res);

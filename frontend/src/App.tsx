@@ -282,6 +282,7 @@ const [semestersError, setSemestersError] = useState<string | null>(null);
 
   // Student's proposed schedule of selected sections
   const [selectedSections, setSelectedSections] = useState<RawSectionRecord[]>([]);
+  const [prefetchTarget, setPrefetchTarget] = useState<ReturnType<typeof toConversationSections>[number]>();
   const [runtimeConfig, setRuntimeConfig] = useState<Awaited<ReturnType<typeof getRuntimeConfig>>>();
   useEffect(() => {
     let active = true;
@@ -290,24 +291,25 @@ const [semestersError, setSemestersError] = useState<string | null>(null);
     }).catch(() => { /* Chat uses the default runtime settings. */ });
     return () => { active = false; };
   }, []);
+  const prefetchTargetStillSelected = Boolean(prefetchTarget && selectedSections.some(
+    (section) => String(section.CRN) === prefetchTarget.crn && String(section.TERM) === String(prefetchTarget.term),
+  ));
   useEffect(() => {
-    if (!runtimeConfig?.source_prefetch_enabled || (supabaseConfigured && !accountId) || !selectedSections.length) return;
+    if (!runtimeConfig?.source_prefetch_enabled || (supabaseConfigured && !accountId)
+      || !prefetchTarget || !prefetchTargetStillSelected
+      || !/^\d{6}$/.test(String(prefetchTarget.term)) || !prefetchTarget.section) return;
     const controller = new AbortController();
     const timer = window.setTimeout(async () => {
-      for (const section of toConversationSections(selectedSections)) {
-        if (controller.signal.aborted) break;
-        if (!/^\d{6}$/.test(String(section.term)) || !section.section) continue;
-        const started = performance.now();
-        try {
-          const result = await prefetchConversationSource(section, controller.signal);
-          if (import.meta.env.DEV) console.debug('[SmartAdvisor] source prefetch', result.status, result.sources, Math.round(performance.now() - started));
-        } catch {
-          if (!controller.signal.aborted && import.meta.env.DEV) console.debug('[SmartAdvisor] source prefetch failed');
-        }
+      const started = performance.now();
+      try {
+        const result = await prefetchConversationSource(prefetchTarget, controller.signal);
+        if (import.meta.env.DEV) console.debug('[SmartAdvisor] source prefetch', result.status, result.sources, Math.round(performance.now() - started));
+      } catch {
+        if (!controller.signal.aborted && import.meta.env.DEV) console.debug('[SmartAdvisor] source prefetch failed');
       }
     }, 850);
     return () => { window.clearTimeout(timer); controller.abort(); };
-  }, [accountId, runtimeConfig?.source_prefetch_enabled, selectedSections]);
+  }, [accountId, runtimeConfig?.source_prefetch_enabled, prefetchTarget, prefetchTargetStillSelected]);
 
   // Demo toggle: show mock schedule data when desired
   const [showDemoSchedule, setShowDemoSchedule] = useState(false);
@@ -532,6 +534,7 @@ const handleSemesterChange = (term: string) => {
     }
     const updated = addSelectedSectionGroup(selectedSections, records);
     setSelectedSections(updated);
+    setPrefetchTarget(toConversationSections(records)[0]);
 
     // Invalidate open alternatives as selected schedule has changed
     if (alternativesTarget) {
@@ -618,6 +621,7 @@ const handleSemesterChange = (term: string) => {
     const filtered = selectedSections.filter((s) => String(s.CRN) !== targetCrnStr);
     const updated = [...filtered, ...newRecords];
     setSelectedSections(updated);
+    setPrefetchTarget(toConversationSections(newRecords)[0]);
     setAlternativesTarget(null);
     setAlternativesList([]);
     setAlternativesError(null);
