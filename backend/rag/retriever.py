@@ -23,16 +23,29 @@ def tokens(text: str) -> list[str]:
 
 
 _COURSE_TOPICS_QUESTION = re.compile(
-    r"\b(?:what\s+(?:topics?|subjects?|materials?|content)\s+(?:are|is|will\s+be)\s+(?:covered|taught)|"
+    r"\b(?:what\s+(?:topics?|subjects?|materials?|content)\s+(?:are|is|will\s+be)\s+(?:covered|taught|included|in)|"
+    r"what\s+are\s+(?:the\s+)?(?:topics?|subjects?|objectives?|learning\s+outcomes?)|"
     r"what\s+(?:does|do|will)\b[^?.!]{0,60}\bcover|"
-    r"what\s+(?:will|would|can|do)\s+i\s+learn|"
+    r"what\s+(?:will|would|can|do)\s+(?:i|we)\s+(?:learn|cover)|"
     r"what\s+is\s+(?:this|the)\s+(?:class|course)\s+about)\b",
     re.I,
 )
 _COURSE_TOPICS_HEADING = re.compile(
-    r"\b(?:course\s+description|course\s+objectives?|course\s+topics?|topics?(?:\s+covered)?|course\s+outline|catalog\s+description)\b",
+    r"\b(?:course\s+description|course\s+objectives?|objectives?|(?:student\s+)?learning\s+outcomes?|"
+    r"course\s+goals?|course\s+content|course\s+topics?|topics?(?:\s+covered)?|course\s+outline|"
+    r"course\s+overview|course\s+summary|catalog\s+description|weekly\s+schedule|course\s+schedule)\b",
     re.I,
 )
+_GRADING_OVERVIEW_QUESTION = re.compile(
+    r"\b(?:grading\s+(?:information|policy|details|scale)|grade\s+breakdown|how\s+am\s+i\s+graded)\b",
+    re.I,
+)
+_GRADING_OVERVIEW_HEADING = re.compile(
+    r"\b(?:evaluation\s+methods?|assessment(?:\s+methods?|\s+weights?)?|grading\s+(?:scale|breakdown|components|weights|criteria|policy))\b",
+    re.I,
+)
+_TEXTBOOK_QUESTION = re.compile(r"\b(?:textbooks?|books?|required\s+(?:texts?|materials?|readings?))\b", re.I)
+_TEXTBOOK_HEADING = re.compile(r"\b(?:required\s+texts?(?:/materials?)?|textbooks?|course\s+materials?)\b", re.I)
 
 
 def asks_about_course_topics(question: str) -> bool:
@@ -60,6 +73,8 @@ class LexicalRetriever:
         letter_grade = requested_letter_grade(query)
         grade_components = asks_about_grade_components(query)
         course_topics = asks_about_course_topics(query)
+        grading_overview = bool(_GRADING_OVERVIEW_QUESTION.search(query))
+        textbook_question = bool(_TEXTBOOK_QUESTION.search(query))
         requested = {re.sub(r"[^A-Z0-9]", "", code.upper()) for code in course_codes or []}
         # Course identity is an applicability filter, not evidence that an
         # unrelated fact is present in the course source.
@@ -91,9 +106,21 @@ class LexicalRetriever:
                 ):
                     continue
                 score += 1
-            elif course_topics and not matched:
+            elif course_topics:
                 heading = chunk.locator.casefold().removeprefix("heading:").strip()
-                if not _COURSE_TOPICS_HEADING.search(heading):
+                if _COURSE_TOPICS_HEADING.search(heading):
+                    score += 2
+                elif not matched:
+                    continue
+            elif grading_overview:
+                heading = chunk.locator.casefold().removeprefix("heading:").strip()
+                if _GRADING_OVERVIEW_HEADING.search(heading):
+                    score += 2
+                elif not matched:
+                    continue
+            elif textbook_question and not matched:
+                heading = chunk.locator.casefold().removeprefix("heading:").strip()
+                if not _TEXTBOOK_HEADING.search(heading):
                     continue
                 score += 1
             elif not matched:

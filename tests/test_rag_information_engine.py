@@ -429,3 +429,48 @@ def test_syllabus_chunking_excludes_personal_contact_and_repeated_boilerplate():
     }
     chunks = chunks_from_record(record)
     assert [item["locator"] for item in chunks] == ["heading:Course Evaluation Method"]
+
+
+def test_topics_grading_and_textbook_queries_retrieve_matching_syllabus_sections(monkeypatch):
+    monkeypatch.setenv("RAG_GENERATION_MODE", "fallback")
+    scope = {"course": "MAP3305", "term": "202701", "section": "001"}
+    objectives = chunk(
+        chunk_id="rag:obj",
+        text="Students will analyze and solve ordinary differential equations and employ Laplace transforms.",
+        **scope,
+    )
+    objectives.locator = "heading:Course Objectives/Student Learning Outcomes"
+    texts = chunk(
+        chunk_id="rag:texts",
+        text="Elementary differential Equations with Boundary Value Problems by William F. Trench",
+        **scope,
+    )
+    texts.locator = "heading:Required Texts/Materials"
+    eval_method = chunk(
+        chunk_id="rag:eval",
+        text="Exam 1: 25%, Exam 2: 25%, Final Exam: 35%, Quizzes: 15%",
+        **scope,
+    )
+    eval_method.locator = "heading:Course Evaluation Method"
+    retriever = LexicalRetriever([objectives, texts, eval_method])
+
+    topics_result = answer_information_question(
+        "What topics are covered in MAP3305?",
+        course_codes=["MAP3305"], term_id="202701", section="001", retriever=retriever,
+    )
+    assert [item.chunk_id for item in topics_result.retrieved_evidence] == ["rag:obj"]
+    assert "Laplace transforms" in topics_result.answer
+
+    grading_result = answer_information_question(
+        "What grading information is in the syllabus for MAP3305?",
+        course_codes=["MAP3305"], term_id="202701", section="001", retriever=retriever,
+    )
+    assert [item.chunk_id for item in grading_result.retrieved_evidence] == ["rag:eval"]
+    assert "Exam 1: 25%" in grading_result.answer
+
+    book_result = answer_information_question(
+        "Do I need a book for MAP3305?",
+        course_codes=["MAP3305"], term_id="202701", section="001", retriever=retriever,
+    )
+    assert [item.chunk_id for item in book_result.retrieved_evidence] == ["rag:texts"]
+    assert "William F. Trench" in book_result.answer
