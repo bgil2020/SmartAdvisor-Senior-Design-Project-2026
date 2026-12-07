@@ -486,3 +486,17 @@ def test_hybrid_parser_cannot_pick_an_unnamed_course_from_the_planner(monkeypatc
     assert "Which selected course" in response["response_text"]
     assert response["missing_context"] == ["course_code"]
     assert not response.get("acquisition")
+
+
+def test_compatibility_clarification_preserves_named_course_and_offers_plan_choices(monkeypatch):
+    monkeypatch.setenv("CONVERSATIONAL_PARSER_MODE", "deterministic")
+    result = client.post("/conversation", json={
+        "message": "Can I take CAP 4773 with another class? Is the workload too much?",
+        "selected_sections": [
+            {"course": "CAP4773", "section": "001", "term": "202608"},
+            {"course": "MAP3305", "section": "003", "term": "202608"},
+        ],
+    }).json()
+    assert result["status"] == "clarification"
+    assert result["response_code"] == "MISSING_SECOND_COURSE"
+    assert result["extracted_courses"] == ["CAP4773"]

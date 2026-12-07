@@ -41,6 +41,7 @@ try:
         HANDLER_OVERRIDE,
     )
     from backend.app.conversational.intent_classifier import (
+        COURSE_COMPATIBILITY,
         SCHEDULE_CONFLICT,
         ALTERNATIVE_SECTION,
     )
@@ -64,6 +65,7 @@ except ImportError:
         HANDLER_OVERRIDE,
     )
     from app.conversational.intent_classifier import (
+        COURSE_COMPATIBILITY,
         SCHEDULE_CONFLICT,
         ALTERNATIVE_SECTION,
     )
@@ -732,6 +734,17 @@ def _handle_conversation(req: ConversationRequest):
 
     # 3. Allow structured context to fill missing message details (do not require text to repeat valid context)
     intent = policy_resp.get("intent")
+    if intent == COURSE_COMPATIBILITY and len(req.selected_sections or req.sections or []) > 1:
+        named_courses = extract_course_codes(message)
+        if len(named_courses) < 2:
+            return _build_response(
+                status="clarification", raw_message=message, disposition="clarify",
+                target_handler=HANDLER_COMPATIBILITY,
+                response_code="MISSING_SECOND_COURSE" if named_courses else "MISSING_COURSE_CODES",
+                response_text="Which courses should I compare? Choose from your selected classes.",
+                extracted_courses=named_courses, safe_to_route=False, engine_executed=False,
+            )
+        extracted_courses = named_courses
     if disposition == DISPOSITION_CLARIFY:
         if intent == SCHEDULE_CONFLICT and req.sections and len(req.sections) >= 2:
             disposition = DISPOSITION_ROUTE_CORE

@@ -885,3 +885,21 @@ def test_hybrid_falls_back_when_parser_initialization_fails(monkeypatch):
     assert result.parser_source == "fallback"
     assert result.fallback_used
     assert result.course_codes == ["CAP4773", "MAP3305"]
+
+
+def test_gemini_hybrid_test_budget_covers_six_calls_and_zero_blocks(monkeypatch):
+    import pytest
+    from backend.app.conversational import provider_limits
+
+    monkeypatch.setattr(provider_limits, "_budget_settings", {})
+    monkeypatch.setattr(provider_limits, "_budget_used", {})
+    monkeypatch.setenv("GEMINI_TEST_REQUEST_BUDGET", "6")
+    assert [provider_limits.claim_provider_request() for _ in range(6)] == list(range(1, 7))
+    with pytest.raises(provider_limits.ProviderRequestBudgetExhausted):
+        provider_limits.claim_provider_request()
+    monkeypatch.setenv("GEMINI_TEST_REQUEST_BUDGET", "0")
+    with pytest.raises(provider_limits.ProviderRequestBudgetExhausted):
+        provider_limits.claim_provider_request()
+    monkeypatch.setenv("GEMINI_TEST_REQUEST_BUDGET", "7")
+    with pytest.raises(provider_limits.ProviderRequestBudgetConfigurationError):
+        provider_limits.claim_provider_request()

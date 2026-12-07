@@ -77,6 +77,23 @@ export function quickPromptsForSelection(
   return prompts;
 }
 
+export function clarificationCourseLimit(responseCode: string): number {
+  if (responseCode === 'SOURCE_SCOPE_AMBIGUOUS') return 1;
+  if (['MISSING_COURSE_CODES', 'MISSING_SECOND_COURSE', 'EXCESS_SECTIONS_DETECTED'].includes(responseCode)) return 2;
+  return 0;
+}
+
+export function draftWithClarifiedCourse(question: string, draft: string, course: string, limit: number): string {
+  const prefix = `${question.trim()}\nFor: `;
+  const named = new Set([...question.matchAll(/\b([a-z]{3})[\s-]*(\d{4}[a-z]?)\b/gi)]
+    .map((match) => normalizedCourse(match[1] + match[2])));
+  const chosen = limit > 1 && draft.startsWith(prefix) ? draft.slice(prefix.length).split(' and ') : [];
+  if (chosen.includes(course) || named.has(normalizedCourse(course))) return draft || question;
+  const capacity = Math.max(1, limit - named.size);
+  const next = [...chosen.slice(0, capacity - 1), course];
+  return prefix + next.join(' and ');
+}
+
 export function conversationProgressLabel(stage: string): string | undefined {
   switch (stage) {
     case 'routing': return 'Checking your question…';

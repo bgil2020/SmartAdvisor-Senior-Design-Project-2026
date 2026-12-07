@@ -4,7 +4,7 @@ import { createConversation, deleteConversation, listConversationHistory, loadCo
 import { commonSelectedTerm, describeSelectedSections, formatTerm, normalizeTermInput, singleSelectedSourceContext, toConversationSections, type ConversationSectionContext } from '../utils/planningSelection';
 import { appendTranscriptEntry, isCurrentConversationEpoch } from '../utils/conversationState';
 import { historyFailureMessage, safeHistoryMetadata } from '../utils/conversationHistory';
-import { DEFAULT_CONVERSATION_REQUEST_TIMEOUT_MS, conversationProgressLabel, missingContextLabel, normalizeConversationRequestTimeoutMs, quickPromptsForSelection, responseDetailLabel, type InformationSourcesByCourse } from '../utils/conversationPresentation';
+import { DEFAULT_CONVERSATION_REQUEST_TIMEOUT_MS, conversationProgressLabel, clarificationCourseLimit, draftWithClarifiedCourse, missingContextLabel, normalizeConversationRequestTimeoutMs, quickPromptsForSelection, responseDetailLabel, type InformationSourcesByCourse } from '../utils/conversationPresentation';
 import { mergeSessionEvidence, type SessionEvidenceRecord, type SessionSourceContext } from '../utils/sessionEvidence';
 
 interface SyntheticProfile { student_id: string; name: string; major: string; work_hours: number; recent_difficulty: number; satisfied: 'yes' | 'mostly' | 'no'; recent_courses: string }
@@ -13,7 +13,7 @@ const SAMPLE_PROFILES: SyntheticProfile[] = [
   { student_id: 'Z24567891', name: 'Alan Turing', major: 'Computer Science', work_hours: 20, recent_difficulty: 3, satisfied: 'mostly', recent_courses: 'COP3530, COT4400' },
   { student_id: 'Z24567894', name: 'Grace Hopper', major: 'Computer Science', work_hours: 0, recent_difficulty: 2, satisfied: 'yes', recent_courses: 'CDA3201C, COP3530' },
 ];
-interface TranscriptEntry { id: number; role: 'user' | 'assistant'; text: string; response?: ConversationResponse; selectionSnapshot?: ConversationSectionContext[]; failed?: boolean }
+interface TranscriptEntry { id: number; role: 'user' | 'assistant'; text: string; response?: ConversationResponse; selectionSnapshot?: ConversationSectionContext[]; question?: string; failed?: boolean }
 interface Props {
   defaultProfileId?: string; defaultWorkHours?: number; defaultDifficulty?: number;
   defaultSatisfaction?: 'yes' | 'mostly' | 'no'; defaultRecentCourses?: string;
@@ -78,12 +78,17 @@ function citedAnswerText(text: string, citations: ConversationResponse['citation
   }).trim();
 }
 
-function AssistantResponse({ entry, isLatest }: { entry: TranscriptEntry; isLatest: boolean }) {
+function AssistantResponse({ entry, isLatest, onChooseCourse }: {
+  entry: TranscriptEntry; isLatest: boolean; onChooseCourse: (question: string, course: string, limit: number) => void;
+}) {
   const response = entry.response;
   if (!response) return <p>{entry.text}</p>;
   const grounded = response.status === 'grounded_answer';
   const selection = entry.selectionSnapshot ?? [];
   const usedSelectedSchedule = response.target_handler === 'scheduling_engine' && selection.length > 0;
+  const choiceLimit = response.status === 'clarification' && response.missing_context.includes('term_id')
+    ? 0 : response.status === 'clarification' ? clarificationCourseLimit(response.response_code) : 0;
+  const choiceQuestion = isLatest ? entry.question : undefined;
   return (
     <div id={isLatest ? 'conversational-response-card' : undefined} className="assistant-response-card">
       <div className="assistant-response-meta">
@@ -94,6 +99,22 @@ function AssistantResponse({ entry, isLatest }: { entry: TranscriptEntry; isLate
       {usedSelectedSchedule && <div className="response-context"><strong>Selected schedule sent:</strong> {describeSelectedSections(selection)}</div>}
       {!grounded && !usedSelectedSchedule && response.extracted_courses.length > 0 && <div className="response-context"><strong>Courses identified in the question:</strong> {response.extracted_courses.join(', ')}</div>}
       {response.citations && response.citations.length > 0 && <SourceCitations citations={response.citations} />}
+      {choiceLimit > 0 && selection.length > 0 && (
+        <div className="response-context">
+          <strong>Choose from your plan</strong>
+          <div className="quick-prompts" aria-label="Selected course choices">
+            {selection.map((item) => {
+              const needsSection = selection.filter((other) => other.course === item.course).length > 1;
+              const choice = needsSection ? `${item.course} section ${item.section}` : item.course;
+              return choiceQuestion ? (
+                <button type="button" key={item.crn} onClick={() => onChooseCourse(choiceQuestion, choice, choiceLimit)}>
+                  {item.course} · Section {item.section}
+                </button>
+              ) : <span key={item.crn}>{item.course} · Section {item.section}</span>;
+            })}
+          </div>
+        </div>
+      )}
       {response.actionable_guidance && <div className="response-guidance"><strong>Guidance:</strong> {response.actionable_guidance}</div>}
       {response.generation_fallback_used && <div className="response-fallback">A generated summary was unavailable, so the relevant validated source excerpts are shown directly.</div>}
       {isLatest && ['SOURCE_SCOPE_AMBIGUOUS', 'SOURCE_SCOPE_INCOMPLETE', 'SOURCE_SCOPE_NEEDS_PLANNER_SECTION'].includes(response.response_code)
@@ -358,7 +379,7 @@ export const ConversationalAssistant: React.FC<Props> = ({
       if (response.acquired_evidence?.length) setSessionEvidence((current) => mergeSessionEvidence(current, response.acquired_evidence ?? []));
       if (response.source_scope?.course_code) setSourceContext(response.source_scope);
       if (response.target_handler === 'online_override_eligibility_engine') onOverrideHandoff?.(response.extracted_courses[0]);
-      setTranscript((current) => appendTranscriptEntry(current, { id: ++entryId.current, role: 'assistant', text: response.response_text, response, selectionSnapshot }));
+      setTranscript((current) => appendTranscriptEntry(current, { id: ++entryId.current, role: 'assistant', text: response.response_text, response, selectionSnapshot, question: trimmed }));
       if (accountId) {
         historyQueue.current = historyQueue.current.then(async (id) => {
           if (!id) return id;
@@ -520,7 +541,10 @@ export const ConversationalAssistant: React.FC<Props> = ({
       <div className="conversation-transcript" ref={transcriptRef} aria-live="polite" onScroll={(event) => { const element = event.currentTarget; userReadOlderMessages.current = element.scrollHeight - element.scrollTop - element.clientHeight > 80; }}>
         {transcript.length === 0 && <div className="conversation-empty"><strong>Start a planning conversation</strong><p>Select two sections, then ask “Do these classes conflict?” The validated scheduling engine will use their exact CRNs.</p></div>}
         {transcript.map((entry, index) => <article className={`chat-message chat-message-${entry.role} ${entry.failed ? 'chat-message-failed' : ''}`} key={entry.id}>
-          {entry.role === 'assistant' ? <AssistantResponse entry={entry} isLatest={index === transcript.length - 1} /> : <><p>{entry.text}</p><small>Selection at send time: {describeSelectedSections(entry.selectionSnapshot ?? [])}</small></>}
+          {entry.role === 'assistant' ? <AssistantResponse entry={entry} isLatest={index === transcript.length - 1} onChooseCourse={(question, course, limit) => {
+            setMessage((draft) => draftWithClarifiedCourse(question, draft, course, limit));
+            formRef.current?.querySelector('textarea')?.focus();
+          }} /> : <><p>{entry.text}</p><small>Selection at send time: {describeSelectedSections(entry.selectionSnapshot ?? [])}</small></>}
         </article>)}
         {loading && <div className="chat-pending" role="status" aria-live="polite">
           <div className="pending-progress-track" aria-hidden="true"><span /></div>

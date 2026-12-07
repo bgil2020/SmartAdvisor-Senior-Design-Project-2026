@@ -3,7 +3,7 @@ import assert from 'node:assert';
 import type { ConversationRequest, ConversationResponse } from '../src/services/api';
 import { sendConversationMessage } from '../src/services/api.ts';
 import { mergeSessionEvidence, type SessionEvidenceRecord } from '../src/utils/sessionEvidence.ts';
-import { DEFAULT_CONVERSATION_REQUEST_TIMEOUT_MS, conversationProgressLabel, missingContextLabel, normalizeConversationRequestTimeoutMs, quickPromptsForSelection, responseDetailLabel } from '../src/utils/conversationPresentation.ts';
+import { DEFAULT_CONVERSATION_REQUEST_TIMEOUT_MS, conversationProgressLabel, clarificationCourseLimit, draftWithClarifiedCourse, missingContextLabel, normalizeConversationRequestTimeoutMs, quickPromptsForSelection, responseDetailLabel } from '../src/utils/conversationPresentation.ts';
 import { CHAT_RETENTION_DAYS, MAX_SAVED_CONVERSATIONS, MAX_SAVED_MESSAGE_CHARACTERS, MAX_SAVED_MESSAGES, conversationTitle, historyFailureMessage, safeHistoryMetadata } from '../src/utils/conversationHistory.ts';
 
 describe('Conversational Client Payload & State Handling', () => {
@@ -159,6 +159,19 @@ describe('Conversational Client Payload & State Handling', () => {
 
     assert.strictEqual(responseDetailLabel(response), 'Course details needed');
     assert.deepStrictEqual(response.missing_context.map(missingContextLabel), ['semester', 'section']);
+  });
+
+  it('fills the draft with one syllabus course or two comparison courses without replacing the question', () => {
+    const syllabus = 'What is the grading in the syllabus?';
+    const first = draftWithClarifiedCourse(syllabus, '', 'CDA 4240C', clarificationCourseLimit('SOURCE_SCOPE_AMBIGUOUS'));
+    assert.equal(draftWithClarifiedCourse(syllabus, first, 'MAP 3305', 1), syllabus + '\nFor: MAP 3305');
+    const comparison = 'Do these classes conflict?';
+    const one = draftWithClarifiedCourse(comparison, '', 'CDA 4240C', clarificationCourseLimit('EXCESS_SECTIONS_DETECTED'));
+    assert.equal(draftWithClarifiedCourse(comparison, one, 'MAP 3305', 2), comparison + '\nFor: CDA 4240C and MAP 3305');
+    const named = 'Can I take CDA4240C with another course?';
+    assert.equal(draftWithClarifiedCourse(named, '', 'CDA 4240C', 2), named);
+    assert.equal(draftWithClarifiedCourse(named, named, 'MAP 3305', 2), named + '\nFor: MAP 3305');
+    assert.equal(clarificationCourseLimit('MISSING_STUDENT_CONTEXT'), 0);
   });
 
   it('builds suggestions from the actual planner selection', () => {
