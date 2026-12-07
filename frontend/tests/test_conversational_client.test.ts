@@ -185,6 +185,15 @@ describe('Conversational Client Payload & State Handling', () => {
     assert.deepStrictEqual(quickPromptsForSelection(map, sources), []);
   });
 
+  it('offers Banner prompts only for an exact selected section', () => {
+    const section = { course: 'CDA 4240C', section: '001', crn: '19067', term: 202608 };
+    assert.deepStrictEqual(quickPromptsForSelection([section], {}, true), [
+      'What topics are covered in CDA 4240C?',
+      'What grading information is in the syllabus for CDA 4240C?',
+    ]);
+    assert.deepStrictEqual(quickPromptsForSelection([{ ...section, crn: '' }], {}, true), []);
+  });
+
   it('offers topic and grading questions when exact syllabus discovery is available', () => {
     const map = [{ course: 'MAP 3305', section: '003', crn: '16355', term: 202608 }];
     const sources = { MAP3305: ['syllabus'] };

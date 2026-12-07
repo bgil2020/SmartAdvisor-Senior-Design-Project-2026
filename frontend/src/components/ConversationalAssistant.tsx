@@ -17,7 +17,7 @@ interface TranscriptEntry { id: number; role: 'user' | 'assistant'; text: string
 interface Props {
   defaultProfileId?: string; defaultWorkHours?: number; defaultDifficulty?: number;
   defaultSatisfaction?: 'yes' | 'mostly' | 'no'; defaultRecentCourses?: string;
-  selectedSections?: RawSectionRecord[]; informationSourcesByCourse?: InformationSourcesByCourse; onOverrideHandoff?: (courseCode?: string) => void; accountId?: string | null;
+  selectedSections?: RawSectionRecord[]; informationSourcesByCourse?: InformationSourcesByCourse; bannerSyllabusAvailable?: boolean; onOverrideHandoff?: (courseCode?: string) => void; accountId?: string | null;
   configuredTimeoutMs?: number;
 }
 
@@ -117,7 +117,7 @@ function AssistantResponse({ entry, isLatest }: { entry: TranscriptEntry; isLate
 
 export const ConversationalAssistant: React.FC<Props> = ({
   defaultProfileId = SAMPLE_PROFILES[0].student_id, defaultWorkHours = 5, defaultDifficulty = 1,
-  defaultSatisfaction = 'yes', defaultRecentCourses = 'CDA4240C, CDA4102, MAC2313', selectedSections = [], informationSourcesByCourse, onOverrideHandoff, accountId = null, configuredTimeoutMs = DEFAULT_CONVERSATION_REQUEST_TIMEOUT_MS,
+  defaultSatisfaction = 'yes', defaultRecentCourses = 'CDA4240C, CDA4102, MAC2313', selectedSections = [], informationSourcesByCourse, bannerSyllabusAvailable = false, onOverrideHandoff, accountId = null, configuredTimeoutMs = DEFAULT_CONVERSATION_REQUEST_TIMEOUT_MS,
 }) => {
   const [message, setMessage] = useState('');
   const [studentId, setStudentId] = useState(defaultProfileId);
@@ -160,7 +160,10 @@ export const ConversationalAssistant: React.FC<Props> = ({
   const formRef = useRef<HTMLFormElement | null>(null);
   const userReadOlderMessages = useRef(false);
   const currentSelection = useMemo(() => toConversationSections(selectedSections), [selectedSections]);
-  const quickPrompts = useMemo(() => quickPromptsForSelection(currentSelection, informationSourcesByCourse), [currentSelection, informationSourcesByCourse]);
+  const quickPrompts = useMemo(
+    () => quickPromptsForSelection(currentSelection, informationSourcesByCourse, bannerSyllabusAvailable),
+    [currentSelection, informationSourcesByCourse, bannerSyllabusAvailable],
+  );
 
   useEffect(() => {
     const el = historyPanelRef.current;

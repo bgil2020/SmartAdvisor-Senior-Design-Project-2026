@@ -17,7 +17,7 @@ SERVE_FRONTEND = os.getenv("SMARTADVISOR_SERVE_FRONTEND", "false").strip().casef
 
 from .alternative_section_search import find_alternative_sections
 from .compatibility_router import router as compatibility_router
-from .conversational_router import router as conversational_router
+from .conversational_router import banner_syllabus_available, router as conversational_router
 from .logging_config import get_api_logger
 from .dars_router import router as dars_router
 from .information_sources import approved_information_sources
@@ -188,6 +188,7 @@ def get_runtime_config():
     return {
         "conversation_request_timeout_ms": conversation_request_timeout_seconds() * 1000,
         "source_prefetch_enabled": prefetch_enabled(),
+        "banner_syllabus_available": banner_syllabus_available(),
     }
 
 

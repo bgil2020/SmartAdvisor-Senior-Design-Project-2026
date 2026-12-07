@@ -236,6 +236,10 @@ def _source_enabled(category: str) -> bool:
     )
 
 
+def banner_syllabus_available() -> bool:
+    return _banner_lookup_enabled() and _source_enabled("syllabus")
+
+
 def _acquire_source(category, course, term=None, section=None, *, crn=None):
     if category == "course_description":
         acquire = lambda: acquire_exact_course_description(course)

@@ -1780,6 +1780,7 @@ onClick={async () => {
               defaultRecentCourses={compatRecentInput}
               selectedSections={selectedSections}
               informationSourcesByCourse={informationSourcesByCourse}
+              bannerSyllabusAvailable={runtimeConfig?.banner_syllabus_available}
               accountId={accountId}
               configuredTimeoutMs={runtimeConfig?.conversation_request_timeout_ms}
               onOverrideHandoff={handleOverrideHandoff}

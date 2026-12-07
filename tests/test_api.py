@@ -9,7 +9,14 @@ client = TestClient(app)
 def test_runtime_config_uses_bounded_conversation_timeout(monkeypatch):
     monkeypatch.delenv("SOURCE_PREFETCH_ENABLED", raising=False)
     monkeypatch.setenv("CONVERSATION_REQUEST_TIMEOUT_SECONDS", "75")
-    assert client.get("/runtime-config").json() == {"conversation_request_timeout_ms": 75000, "source_prefetch_enabled": False}
+    assert client.get("/runtime-config").json() == {"conversation_request_timeout_ms": 75000, "source_prefetch_enabled": False, "banner_syllabus_available": False}
+
+    monkeypatch.setenv("SYLLABUS_BANNER_LOOKUP_ENABLED", "true")
+    monkeypatch.setenv("SYLLABUS_ACQUISITION_ENABLED", "true")
+    monkeypatch.setenv("ACQUISITION_BROWSER_MODE", "headed")
+    assert client.get("/runtime-config").json()["banner_syllabus_available"] is True
+    monkeypatch.setenv("SYLLABUS_ACQUISITION_ENABLED", "false")
+    assert client.get("/runtime-config").json()["banner_syllabus_available"] is False
 
     monkeypatch.setenv("CONVERSATION_REQUEST_TIMEOUT_SECONDS", "999")
     assert client.get("/runtime-config").json()["conversation_request_timeout_ms"] == 120000

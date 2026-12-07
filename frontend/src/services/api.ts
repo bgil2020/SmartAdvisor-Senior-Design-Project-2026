@@ -105,6 +105,7 @@ export async function getSemesters(): Promise<SemestersResponse> {
 export interface RuntimeConfigResponse {
   conversation_request_timeout_ms: number;
   source_prefetch_enabled?: boolean;
+  banner_syllabus_available?: boolean;
 }
 
 export async function getRuntimeConfig(): Promise<RuntimeConfigResponse> {

@@ -42,6 +42,7 @@ function normalizedCourse(value: string): string {
 export function quickPromptsForSelection(
   sections: ConversationSectionContext[],
   informationSources?: InformationSourcesByCourse,
+  bannerSyllabusAvailable = false,
 ): string[] {
   const courses = selectedCourses(sections);
   if (courses.length === 0) {
@@ -51,13 +52,20 @@ export function quickPromptsForSelection(
       'What topics are covered in [COURSE]?',
     ];
   }
+  const hasBannerScope = (course: string) => {
+    if (!bannerSyllabusAvailable) return false;
+    const matches = sections.filter((item) => normalizedCourse(item.course) === normalizedCourse(course));
+    return matches.length === 1 && /^[0-9]{5}$/.test(matches[0].crn)
+      && /^[0-9]{6}$/.test(String(matches[0].term)) && /^[A-Za-z0-9]{1,4}$/.test(matches[0].section);
+  };
   if (courses.length === 1) {
     if (!informationSources) return [`What topics are covered in ${courses[0]}?`, `What grading information is in the syllabus for ${courses[0]}?`];
     const sources = informationSources[normalizedCourse(courses[0])] ?? [];
-    const hasCourseContentSource = sources.includes('course_description') || sources.includes('syllabus');
+    const hasSyllabus = sources.includes('syllabus') || hasBannerScope(courses[0]);
+    const hasCourseContentSource = sources.includes('course_description') || hasSyllabus;
     return [
       ...(hasCourseContentSource ? [`What topics are covered in ${courses[0]}?`] : []),
-      ...(sources.includes('syllabus') ? [`What grading information is in the syllabus for ${courses[0]}?`] : []),
+      ...(hasSyllabus ? [`What grading information is in the syllabus for ${courses[0]}?`] : []),
     ];
   }
   const prompts = [
@@ -65,7 +73,7 @@ export function quickPromptsForSelection(
     `Can I take ${courses[0]} and ${courses[1]} together?`,
   ];
   const firstSources = informationSources?.[normalizedCourse(courses[0])];
-  if (!informationSources || firstSources?.some((source) => source === 'course_description' || source === 'syllabus')) prompts.push(`What topics are covered in ${courses[0]}?`);
+  if (!informationSources || hasBannerScope(courses[0]) || firstSources?.some((source) => source === 'course_description' || source === 'syllabus')) prompts.push(`What topics are covered in ${courses[0]}?`);
   return prompts;
 }
 
@@ -75,6 +83,7 @@ export function conversationProgressLabel(stage: string): string | undefined {
     case 'source_cache': return 'Checking for available source evidence…';
     case 'saved_source': return 'Using previously retrieved source evidence…';
     case 'source_queue': return 'Waiting for a source lookup…';
+    case 'banner_syllabus': return 'Finding the syllabus for your selected section…';
     case 'library_search': return 'Searching the public syllabus library…';
     case 'syllabus_fetch': return 'Opening the syllabus…';
     case 'catalog_fetch': return 'Opening the official catalog description…';
