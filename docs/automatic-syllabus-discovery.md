@@ -59,3 +59,16 @@ A bounded live validation is still required before enabling it in a hosted demo.
 Measure cold and warm requests with the same question and scope. Compare
 `library_search`, `syllabus_fetch`, `retrieval`, `generation`, and `complete`
 event timestamps. Include queue time and client-observed time separately.
+
+
+## Exact Banner section lookup
+
+`SYLLABUS_BANNER_LOOKUP_ENABLED=true` enables a separate resolver for an
+unmapped syllabus requested with one exact planner selection and CRN.
+It uses a fresh anonymous Banner session and the public Syllabus tab,
+validates the returned term, CRN, course and section, and follows the
+approved FAU handoff with the normal document browser. The final document
+must pass the ordinary parser, provenance and citation checks. The lookup
+shares the existing syllabus acquisition budget. A failed Banner lookup
+does not automatically retry via the library. Tracked mappings keep
+precedence, and background prefetch remains limited to tracked mappings.

@@ -60,6 +60,8 @@ def classify_response_role(url: str, status: int, resource_type: str, document_i
     if any(token in lower for token in ("sentry", "analytics", "telemetry", "google-analytics")):
         return "telemetry"
     same_host = urlparse(url).hostname == "fau.simplesyllabus.com"
+    if same_host and resource_type == "document" and not document_id:
+        return "essential_document"
     if same_host and resource_type in {"xhr", "fetch"} and (status in {401, 403} or document_id in url):
         return "essential_document"
     return "other"
@@ -103,9 +105,20 @@ class PlaywrightSession:
         self.observed[(role, response.status)] += 1
         self._queue.append({"kind": "response", "status": response.status, "role": role})
 
+    def _restrict_syllabus_handoff(self, route) -> None:
+        request = route.request
+        if request.resource_type == "document":
+            target = urlparse(request.url)
+            if target.scheme != "https" or target.netloc != "fau.simplesyllabus.com":
+                route.abort()
+                return
+        route.continue_()
+
     def navigate(self, url: str) -> None:
         self.final_url = url
         self._deadline_at = time.monotonic() + self._deadline_seconds
+        if not self._document_id:
+            self._page.route("**/*", self._restrict_syllabus_handoff)
         self._page.goto(url, wait_until="commit", timeout=max(1_000, int(self._deadline_seconds * 1_000)))
 
     def events(self):

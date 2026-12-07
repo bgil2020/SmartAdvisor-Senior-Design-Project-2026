@@ -231,13 +231,13 @@ def _source_enabled(category: str) -> bool:
     )
 
 
-def _acquire_source(category, course, term=None, section=None):
+def _acquire_source(category, course, term=None, section=None, *, crn=None):
     if category == "course_description":
         acquire = lambda: acquire_exact_course_description(course)
         key = (category, course)
     else:
-        acquire = lambda: acquire_exact_syllabus(course, term, section)
-        key = (category, course, term, section)
+        acquire = lambda: acquire_exact_syllabus(course, term, section, **({"crn": crn} if crn else {}))
+        key = (category, course, term, section) if not crn else (category, course, term, section, crn)
     return cached_source(key, acquire) if _source_enabled(category) else acquire()
 
 
@@ -474,9 +474,10 @@ def _handle_conversation(req: ConversationRequest):
         mapped_syllabus = exact_scope and _source_enabled("syllabus") and syllabus_mapping(
             scope["course_code"], scope["term_id"], scope["section"],
         )
+        banner_enabled = os.getenv("SYLLABUS_BANNER_LOOKUP_ENABLED", "false").casefold() == "true"
         syllabus_question = syllabus_specific or (
             not retained_description and (retained_syllabus or (
-                not catalog_available and (automatic_syllabus or mapped_syllabus)
+                not catalog_available and (automatic_syllabus or mapped_syllabus or (banner_enabled and selected_context and exact_scope))
             ))
         )
         source_category = "syllabus" if syllabus_question else "course_description"
@@ -526,7 +527,23 @@ def _handle_conversation(req: ConversationRequest):
                         extracted_courses=extracted_courses, source_scope=scope,
                         explanation_limitations=["Session evidence was not acquired."],
                     )
-            result = _acquire_source(source_category, scope["course_code"], scope.get("term_id"), scope.get("section"))
+            crn = None
+            if banner_enabled and source_category == "syllabus" and not mapped_syllabus:
+                selected_crns = {
+                    str(item.get("crn", "")).strip()
+                    for item in (req.selected_sections or req.sections or [])
+                    if isinstance(item, dict)
+                    and normalize_course_code(str(item.get("course", ""))) == scope["course_code"]
+                    and str(item.get("term") or req.term or "") == scope.get("term_id")
+                    and str(item.get("section", "")).strip() == scope.get("section")
+                    and re.fullmatch(r"[0-9]{5}", str(item.get("crn", "")).strip())
+                }
+                if len(selected_crns) == 1:
+                    crn = selected_crns.pop()
+            result = _acquire_source(
+                source_category, scope["course_code"], scope.get("term_id"), scope.get("section"),
+                **({"crn": crn} if crn else {}),
+            )
             progress("source_result", result.get("status", "unknown"))
             acquisition = {
                 **{key: value for key, value in result.items() if key != "record"},
@@ -573,6 +590,11 @@ def _handle_conversation(req: ConversationRequest):
                 acquisition_status = str(result.get("status") or "unknown")
                 failure_text = {
                     "discovery_error": "The public syllabus library search could not complete.",
+                    "banner_lookup_unavailable": "Banner could not resolve a public syllabus for the selected section.",
+                    "banner_session_unavailable": "Banner did not establish the anonymous session needed to look up the syllabus.",
+                    "banner_identity_mismatch": "Banner returned syllabus details that did not match the selected course, term, section, and CRN.",
+                    "banner_syllabus_link_unavailable": "Banner did not provide a unique public syllabus link for the selected section.",
+                    "banner_redirect_rejected": "The syllabus link did not resolve to an approved public FAU syllabus document.",
                     "discovery_term_control_unavailable": "The public syllabus library did not provide a usable term selector.",
                     "discovery_timeout": "The public syllabus library did not finish searching in time.",
                     "discovery_results_unconfirmed": "The public syllabus library did not show a confirmed result for that section.",
