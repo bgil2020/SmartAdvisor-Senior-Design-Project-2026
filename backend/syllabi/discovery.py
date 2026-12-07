@@ -171,9 +171,35 @@ class PlaywrightDiscoverySession:
         self._page_access_denials = 0
         self._library_data_failures = 0
         self._library_script_failures = 0
+        self._library_page_errors = 0
+        self._library_transport_failures = set()
         self._rate_limited = False
         self._response_budget_exhausted = False
         self._page.on("response", self._on_response)
+        self._page.on("requestfailed", self._on_request_failed)
+        self._page.on("pageerror", self._on_page_error)
+
+    def _on_page_error(self, _error) -> None:
+        self._library_page_errors += 1
+
+    def _on_request_failed(self, request) -> None:
+        if classify_discovery_response(request.url, request.resource_type) not in {"relevant_source", "static_asset"}:
+            return
+        if request.resource_type in {"script", "fetch", "xhr"}:
+            self._library_transport_failures.add(request.resource_type)
+
+    def _report_library_readiness_failure(self) -> None:
+        if self._library_page_errors:
+            progress("library_search", "library_javascript_error")
+        if self._library_transport_failures:
+            progress("library_search", "library_resource_transport_error")
+        if self._library_data_failures:
+            progress("library_search", "library_data_http_error")
+        if self._library_script_failures:
+            progress("library_search", "library_script_http_error")
+        if not (self._library_page_errors or self._library_transport_failures
+                or self._library_data_failures or self._library_script_failures):
+            progress("library_search", "no_library_resource_error_observed")
 
     def _on_response(self, response) -> None:
         # Check these flags between browser actions. Calling sync Playwright
@@ -218,15 +244,15 @@ class PlaywrightDiscoverySession:
         except BrowserTimeout:
             self._check_library_access()
             if term_controls.count():
-                progress("library_search", "term_control_hidden_or_disabled")
+                if term_controls.and_(page.locator(":visible")).count():
+                    progress("library_search", "term_control_disabled")
+                else:
+                    progress("library_search", "term_control_hidden")
             elif page.get_by_text("Syllabus Library", exact=True).count():
                 progress("library_search", "library_visible_without_term_control")
             else:
                 progress("library_search", "library_shell_without_term_control")
-            if self._library_data_failures:
-                progress("library_search", "library_data_http_error")
-            if self._library_script_failures:
-                progress("library_search", "library_script_http_error")
+            self._report_library_readiness_failure()
             raise LibraryTermControlUnavailable from None
         progress("library_search", "opening_term_dropdown")
         try:
@@ -359,6 +385,7 @@ class PlaywrightDiscoverySession:
                     progress("library_search", "submitting_search")
                     search.press("Enter", timeout=self._remaining_ms())
                 elif exact_only:
+                    self._report_library_readiness_failure()
                     raise LibraryTermControlUnavailable
             results_heading = self._page.get_by_role("heading", name="Syllabus Library", exact=True)
             if results_heading.count() == 1:

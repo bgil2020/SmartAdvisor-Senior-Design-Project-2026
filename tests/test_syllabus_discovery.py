@@ -408,7 +408,8 @@ def test_driver_waits_for_exact_result_after_unrelated_links(search_mode, hover_
     session._page = SyntheticPage()
     session._responses = session._relevant_responses = session._access_denials = session._page_access_denials = 0
     session._rate_limited = session._response_budget_exhausted = False
-    session._library_data_failures = session._library_script_failures = 0
+    session._library_data_failures = session._library_script_failures = session._library_page_errors = 0
+    session._library_transport_failures = set()
     result = session.search("MAP 3305", term_name="Fall 2026", section="003", matches=lambda html: exact_syllabus_candidates(
         html, course_code="MAP3305", term_id="202608", section="003",
     ))
@@ -460,3 +461,25 @@ def test_timeout_with_visible_reference_never_substitutes_it(monkeypatch):
     result = discover_exact_syllabus("MAP3305", "202701", "003", session_factory=TimedOut)
     assert result["status"] == "discovery_timeout"
     assert result["mapping"] is None
+
+
+
+def test_library_readiness_diagnostics_do_not_log_raw_browser_errors(monkeypatch):
+    from types import SimpleNamespace
+    from backend.syllabi import discovery
+
+    events = []
+    monkeypatch.setattr(discovery, "progress", lambda stage, outcome: events.append((stage, outcome)))
+    session = discovery.PlaywrightDiscoverySession.__new__(discovery.PlaywrightDiscoverySession)
+    session._library_data_failures = session._library_script_failures = session._library_page_errors = 0
+    session._library_transport_failures = set()
+    session._on_page_error(RuntimeError("raw browser details"))
+    session._on_request_failed(SimpleNamespace(
+        url="https://fau.simplesyllabus.com/library.js?private-query", resource_type="script",
+    ))
+    session._report_library_readiness_failure()
+
+    assert events == [
+        ("library_search", "library_javascript_error"),
+        ("library_search", "library_resource_transport_error"),
+    ]
