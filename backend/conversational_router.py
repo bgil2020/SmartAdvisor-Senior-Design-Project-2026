@@ -30,9 +30,11 @@ from backend.source_cache import (
     background_prefetch_scope,
     cached_source,
     foreground_active,
+    foreground_syllabus_slot,
     foreground_source_priority,
     has_cached_source,
     pop_preempted_prefetch,
+    parallel_syllabus_fetch_enabled,
     prefetch_enabled,
     prefetch_slot,
     preempt_unrelated_prefetch,
@@ -274,23 +276,28 @@ def _acquire_source(category, course, term=None, section=None, *, crn=None, back
         key = (category, course)
     else:
         key = (category, course, term, section) if not crn else (category, course, term, section, crn)
-        if not background and not has_cached_source(key):
+        parallel = parallel_syllabus_fetch_enabled()
+        if not parallel and not background and not has_cached_source(key):
             preempt_unrelated_prefetch({course})
 
         def acquire():
             kwargs = {"crn": crn} if crn else {}
-            if not prefetch_enabled() or not _source_enabled(category):
+            if (not prefetch_enabled() and not parallel) or not _source_enabled(category):
                 return acquire_exact_syllabus(course, term, section, **kwargs)
-            if not prefetch_slot.acquire(blocking=False):
+            slot = foreground_syllabus_slot if parallel and not background else prefetch_slot
+            if not slot.acquire(blocking=False):
                 if background:
                     return {"status": "busy", "request_count": 0}
                 progress("source_queue", "waiting_for_other_syllabus")
-                if not prefetch_slot.acquire(timeout=65):
+                if not slot.acquire(timeout=65):
                     return {"status": "source_queue_timeout", "request_count": 0}
             try:
+                if background:
+                    with background_prefetch_scope(course, term=term, section=section, crn=crn):
+                        return acquire_exact_syllabus(course, term, section, **kwargs)
                 return acquire_exact_syllabus(course, term, section, **kwargs)
             finally:
-                prefetch_slot.release()
+                slot.release()
     return cached_source(key, acquire, wait_seconds=70 if crn else 50) if _source_enabled(category) else acquire()
 
 
@@ -326,8 +333,7 @@ def prefetch_section(req: PrefetchSection):
                 endpoint, request_id, stage, outcome, round((now - started) * 1000),
             ))
             try:
-                with background_prefetch_scope(course, term=req.term, section=req.section, crn=crn):
-                    outcome = _acquire_source("syllabus", course, req.term, req.section, crn=crn, background=True)
+                outcome = _acquire_source("syllabus", course, req.term, req.section, crn=crn, background=True)
             except Exception:
                 _log_source_progress(endpoint, request_id, "syllabus_prefetch", "error",
                                      round((monotonic() - started) * 1000))
@@ -895,7 +901,7 @@ def _handle_conversation(req: ConversationRequest):
                         safe_to_route=False, engine_executed=False, extracted_courses=[scope["course_code"]],
                         missing_context=["crn"], source_scope=scope,
                     )
-            if source_category == "syllabus":
+            if source_category == "syllabus" and not parallel_syllabus_fetch_enabled():
                 preempt_unrelated_prefetch({scope["course_code"]})
             result = _acquire_source(
                 source_category, scope["course_code"], scope.get("term_id"), scope.get("section"),

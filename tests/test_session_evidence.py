@@ -573,6 +573,63 @@ def test_different_syllabus_waits_for_active_prefetch(monkeypatch):
     assert calls == ["002", "003"]
 
 
+def test_parallel_syllabus_fetch_reserves_foreground_slot_and_joins_same_source(monkeypatch):
+    from backend import conversational_router, source_cache
+    from backend.syllabi import runtime
+
+    for key, value in {
+        "ACQUISITION_PARALLEL_SYLLABUS_FETCH": "true",
+        "ACQUISITION_REUSE_BROWSER": "true",
+        "ACQUISITION_BROWSER_MODE": "headed",
+        "SOURCE_PREFETCH_ENABLED": "true",
+        "SYLLABUS_ACQUISITION_ENABLED": "true",
+        "CATALOG_ACQUISITION_ENABLED": "false",
+    }.items():
+        monkeypatch.setenv(key, value)
+    monkeypatch.setattr(source_cache, "_cache", source_cache.OrderedDict())
+    monkeypatch.setattr(source_cache, "_inflight", {})
+    monkeypatch.setattr(conversational_router, "syllabus_mapping", lambda *_: True)
+    background_started, foreground_started, joined, release = (threading.Event() for _ in range(4))
+    calls = []
+
+    def read_mapping(mapping, *_args, reuse_browser):
+        assert reuse_browser
+        course = mapping["course_code"]
+        calls.append(course)
+        (background_started if course == "COP4331" else foreground_started).set()
+        assert release.wait(5)
+        assert not source_cache.current_acquisition_cancelled()
+        return {"status": "no_exact_match", "request_count": 1}
+
+    def capture_progress(stage, outcome="started"):
+        if (stage, outcome) == ("source_queue", "joined"):
+            joined.set()
+
+    monkeypatch.setattr(runtime, "_read_mapping", read_mapping)
+    monkeypatch.setattr(source_cache, "progress", capture_progress)
+    monkeypatch.setattr(conversational_router, "acquire_exact_syllabus",
+                        lambda course, *_: runtime._run_mapping({"course_code": course}))
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        background = pool.submit(conversational_router.prefetch_section,
+                                 conversational_router.PrefetchSection(course="COP4331", term="202608", section="002"))
+        try:
+            assert background_started.wait(5)
+            foreground = pool.submit(conversational_router._acquire_source, "syllabus", "MAP3305", "202608", "001")
+            same_source = pool.submit(conversational_router._acquire_source, "syllabus", "COP4331", "202608", "002")
+            assert foreground_started.wait(5)
+            assert joined.wait(5)
+            third = conversational_router.prefetch_section(
+                conversational_router.PrefetchSection(course="CAP4773", term="202608", section="001"),
+            )
+            assert third["status"] == "busy"
+        finally:
+            release.set()
+        assert background.result(timeout=5)["sources"]["syllabus"] == "no_exact_match"
+        assert foreground.result(timeout=5)["status"] == "no_exact_match"
+        assert same_source.result(timeout=5)["coalesced"]
+    assert calls == ["COP4331", "MAP3305"]
+
+
 def test_foreground_question_preempts_unrelated_background_prefetch(monkeypatch):
     from backend import conversational_router, source_cache
 

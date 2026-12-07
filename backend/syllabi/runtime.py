@@ -16,7 +16,7 @@ from backend.course_descriptions.models import utc_now
 from backend.acquisition_budget import claim_test_budget
 from backend.conversation_progress import progress
 from backend.session_evidence import attach_provenance
-from backend.source_cache import current_acquisition_cancelled
+from backend.source_cache import current_acquisition_cancelled, parallel_syllabus_fetch_enabled
 from .parser import SyllabusParseError, parse_rendered_syllabus
 from .browser_probe import BrowserProbeLimits, probe_browser_session
 from .playwright_driver import BrowserExecutableConfigurationError, PlaywrightSession, acquisition_browser_mode
@@ -28,6 +28,8 @@ ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_MANIFEST = ROOT / "data" / "syllabi" / "sample-manifest.json"
 _browser_slot = threading.BoundedSemaphore(1)
 _browser_worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="syllabus-browser")
+_parallel_browser_slots = threading.BoundedSemaphore(2)
+_parallel_browser_workers = ThreadPoolExecutor(max_workers=2, thread_name_prefix="syllabus-parallel")
 _inflight_lock = threading.Lock()
 _inflight: dict[tuple[str, str, str, str | None], Future] = {}
 
@@ -88,11 +90,12 @@ def acquire_exact_syllabus(course_code: str, term_id: str, section: str, *, crn:
                 mapping = discovery.get("mapping")
             elif mapping is None:
                 progress("source_queue")
-                if _browser_slot.acquire(timeout=5):
+                browser_slot = _parallel_browser_slots if parallel_syllabus_fetch_enabled() else _browser_slot
+                if browser_slot.acquire(timeout=5):
                     try:
                         discovery = discover_exact_syllabus(course_code, term_id, section)
                     finally:
-                        _browser_slot.release()
+                        browser_slot.release()
                 else:
                     discovery = {"status": "source_queue_timeout", "logical_navigations": 0}
                 mapping = discovery.get("mapping")
@@ -138,25 +141,28 @@ def acquire_exact_syllabus(course_code: str, term_id: str, section: str, *, crn:
 
 
 def _run_mapping(mapping: dict[str, Any]) -> dict[str, Any]:
+    parallel = parallel_syllabus_fetch_enabled()
+    browser_slot = _parallel_browser_slots if parallel else _browser_slot
+    browser_worker = _parallel_browser_workers if parallel else _browser_worker
     timeout_seconds = max(1.0, float(os.getenv("ACQUISITION_TIMEOUT_SECONDS", "20")))
     maximum_html_bytes = max(1024, int(os.getenv("ACQUISITION_MAX_RENDERED_HTML_BYTES", str(2 * 1024 * 1024))))
     readiness_text = os.getenv("ACQUISITION_READINESS_TEXT", mapping.get("readiness_text", "Course Evaluation Method"))
     started = time.monotonic()
     progress("source_queue")
-    if not _browser_slot.acquire(timeout=5):
+    if not browser_slot.acquire(timeout=5):
         return {
             "status": "source_queue_timeout", "record": None, "request_count": 0,
             "duration_ms": round((time.monotonic() - started) * 1000), "cleanup": "not_started",
         }
     try:
         if os.getenv("ACQUISITION_REUSE_BROWSER", "").strip().casefold() == "true":
-            return _browser_worker.submit(
+            return browser_worker.submit(
                 copy_context().run, _read_mapping, mapping, timeout_seconds, maximum_html_bytes, readiness_text, started,
                 reuse_browser=True,
             ).result()
         return _read_mapping(mapping, timeout_seconds, maximum_html_bytes, readiness_text, started)
     finally:
-        _browser_slot.release()
+        browser_slot.release()
 
 
 def _read_mapping(mapping, timeout_seconds, maximum_html_bytes, readiness_text, started, *, reuse_browser=False):

@@ -19,6 +19,7 @@ _active_prefetch: tuple[str, Event, tuple[str, str, str, str | None] | None] | N
 _preempted_prefetch: tuple[str, str, str, str | None] | None = None
 _prefetch_cancel_event: ContextVar[Event | None] = ContextVar("prefetch_cancel_event", default=None)
 prefetch_slot = Lock()
+foreground_syllabus_slot = Lock()
 
 
 class AcquisitionCancelled(RuntimeError):
@@ -27,6 +28,10 @@ class AcquisitionCancelled(RuntimeError):
 
 def prefetch_enabled():
     return os.getenv("SOURCE_PREFETCH_ENABLED", "false").strip().lower() == "true"
+
+
+def parallel_syllabus_fetch_enabled():
+    return os.getenv("ACQUISITION_PARALLEL_SYLLABUS_FETCH", "").strip().casefold() == "true"
 
 
 @contextmanager
