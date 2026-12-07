@@ -16,3 +16,9 @@ data/syllabi/candidates
 data/syllabi/browser-profile
 data/course_descriptions/raw
 data/course_descriptions/candidates
+env
+.worktrees
+backend/course_data/course_cache.json
+backend/course_data/parsed_courses.json
+backend/course_data/live_course_cache*.json
+backend/course_data/*.tmp

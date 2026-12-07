@@ -142,13 +142,16 @@ class PlaywrightDiscoverySession:
         from playwright.sync_api import sync_playwright
 
         self._deadline = time.monotonic() + limits.timeout_seconds
+        progress("library_search", "starting_playwright")
         self._pw = sync_playwright().start()
         try:
             resolved = resolve_browser_executable(self._pw.chromium.executable_path)
+            progress("library_search", "launching_chromium")
             self._browser = self._pw.chromium.launch(
                 executable_path=str(resolved.path), headless=not visible, timeout=self._remaining_ms(),
             )
             try:
+                progress("library_search", "creating_browser_context")
                 self._context = self._browser.new_context()
                 self._page = self._context.new_page()
             except BaseException:
@@ -269,8 +272,10 @@ class PlaywrightDiscoverySession:
         html = ""
         status = "discovery_timeout"
         try:
+            progress("library_search", "navigating_library")
             self._page.goto(LIBRARY_URL, wait_until="domcontentloaded", timeout=self._remaining_ms())
             self._check_library_access()
+            progress("library_search", "library_dom_ready")
             course_filtered = self._prepare_filters(query)
             self._check_library_access()
             query_entered = False
