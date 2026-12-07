@@ -112,8 +112,17 @@ def resolve_banner_syllabus(course, term, section, crn, *, session_factory=reque
         if len(links) != 1:
             return "banner_syllabus_link_unavailable", None
 
-        with request("GET", links.pop()) as response:
+        link = links.pop()
+        with request("GET", link) as response:
             if not response.is_redirect:
+                content_type = str(response.headers.get("Content-Type", "")).casefold()
+                if response.status_code == 200 and (not content_type or "html" in content_type):
+                    doc_suffix = urlsplit(link).path.rstrip("/").rsplit("/", 1)[-1]
+                    return "banner_exact_source_selected", {
+                        "course_code": course, "term_id": term, "term_name": term_name, "section": section,
+                        "source_document_id": f"lmsapps-{doc_suffix}",
+                        "view_url": link,
+                    }
                 return "banner_redirect_rejected", None
             following = urlsplit(response.headers["Location"])
             if following.scheme != "https" or following.netloc != "fau.simplesyllabus.com":

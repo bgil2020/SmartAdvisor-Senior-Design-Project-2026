@@ -23,6 +23,8 @@ class _RenderedParser(HTMLParser):
         self.has_document = False
         self.all_text: list[str] = []
         self.title_parts: list[str] = []
+        self.head_title_parts: list[str] = []
+        self._in_head_title = False
         self.current_heading_parts: list[str] | None = None
         self.current_body_parts: list[str] = []
         self.sections: list[tuple[str, str]] = []
@@ -34,6 +36,9 @@ class _RenderedParser(HTMLParser):
         attr = dict(attrs)
         classes = set(attr.get("class", "").lower().split())
         excluded_classes = {"navigation", "sidebar", "footer", "toolbar", "menu", "breadcrumb"}
+        if tag == "title" and not self.document_depth and not self.head_title_parts:
+            self._in_head_title = True
+            return
         if self.document_depth and (tag in {"nav", "footer", "aside", "script", "style", "button"} or attr.get("role") in {"navigation", "menu"} or classes & excluded_classes):
             self.excluded_depth += 1
             return
@@ -54,6 +59,9 @@ class _RenderedParser(HTMLParser):
             self.current_body_parts.append("\t")
 
     def handle_endtag(self, tag: str) -> None:
+        if tag == "title":
+            self._in_head_title = False
+            return
         if self.excluded_depth:
             self.excluded_depth -= 1
             return
@@ -68,6 +76,8 @@ class _RenderedParser(HTMLParser):
 
     def handle_data(self, data: str) -> None:
         self.all_text.append(data)
+        if self._in_head_title:
+            self.head_title_parts.append(data)
         if not self.document_depth or self.excluded_depth:
             return
         self.document_text_parts.append(data)
@@ -88,6 +98,8 @@ class _RenderedParser(HTMLParser):
     def close(self) -> None:
         super().close()
         self._finish_section()
+        if not self.title_parts and self.has_document and self.sections and self.head_title_parts:
+            self.title_parts = list(self.head_title_parts)
 
 
 def classify_page(html: str, final_url: str, http_status: int = 200) -> str:

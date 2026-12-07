@@ -384,6 +384,16 @@ _SYLLABUS_TYPO_PATTERN = re.compile(
 )
 
 
+def _resolved_message_courses(message: str, extracted_courses: list[str], parser_source: str) -> list[str]:
+    courses = extract_course_codes(message)
+    if parser_source == "llm" and extracted_courses:
+        courses = list(dict.fromkeys([
+            *courses,
+            *(normalize_course_code(str(course)) for course in extracted_courses if course),
+        ]))
+    return courses
+
+
 def _handle_conversation(req: ConversationRequest):
     """
     Evaluates student prompt using conversational parser (deterministic or hybrid Gemini)
@@ -475,7 +485,7 @@ def _handle_conversation(req: ConversationRequest):
                 )
         progress("source_cache")
         valid_records, evidence_errors = validate_session_records(req.session_evidence)
-        named_courses = extract_course_codes(message)
+        named_courses = _resolved_message_courses(message, extracted_courses, parser_source)
         attached = req.selected_sections or req.sections or []
         selected_context = _selected_source_context(attached, named_courses, req.term)
         refers_to_prior = bool(re.search(r"\b(?:same|that)\s+(?:class|course|section|syllabus|grading scale)\b", message, re.I))
@@ -747,7 +757,7 @@ def _handle_conversation(req: ConversationRequest):
     # 3. Allow structured context to fill missing message details (do not require text to repeat valid context)
     intent = policy_resp.get("intent")
     if intent == COURSE_COMPATIBILITY and len(req.selected_sections or req.sections or []) > 1:
-        named_courses = extract_course_codes(message)
+        named_courses = _resolved_message_courses(message, extracted_courses, parser_source)
         if len(named_courses) < 2:
             return _build_response(
                 status="clarification", raw_message=message, disposition="clarify",

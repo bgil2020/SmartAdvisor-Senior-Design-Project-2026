@@ -59,8 +59,8 @@ def classify_response_role(url: str, status: int, resource_type: str, document_i
     lower = url.casefold()
     if any(token in lower for token in ("sentry", "analytics", "telemetry", "google-analytics")):
         return "telemetry"
-    same_host = urlparse(url).hostname == "fau.simplesyllabus.com"
-    if same_host and resource_type == "document" and not document_id:
+    same_host = urlparse(url).hostname in {"fau.simplesyllabus.com", "lmsapps.fau.edu"}
+    if same_host and resource_type == "document" and (not document_id or document_id.startswith("lmsapps-")):
         return "essential_document"
     if same_host and resource_type in {"xhr", "fetch"} and (status in {401, 403} or document_id in url):
         return "essential_document"
@@ -109,7 +109,7 @@ class PlaywrightSession:
         request = route.request
         if request.resource_type == "document":
             target = urlparse(request.url)
-            if target.scheme != "https" or target.netloc != "fau.simplesyllabus.com":
+            if target.scheme != "https" or target.netloc not in {"fau.simplesyllabus.com", "lmsapps.fau.edu"}:
                 route.abort()
                 return
         route.continue_()
@@ -134,6 +134,8 @@ class PlaywrightSession:
                     return
             try:
                 self.readiness_visible = self._page.get_by_text(self._readiness_text, exact=True).first.is_visible(timeout=100)
+                if not self.readiness_visible and self._document_id.startswith("lmsapps-"):
+                    self.readiness_visible = self._page.locator("main.document-body h2").first.is_visible(timeout=100)
             except Exception:
                 self.readiness_visible = False
             if self.readiness_visible:

@@ -5,6 +5,7 @@ export interface ConversationSectionContext {
   course: string;
   section: string;
   term: string | number | null;
+  title?: string;
 }
 
 export function selectedSectionGroups(records: RawSectionRecord[]): RawSectionRecord[][] {
@@ -30,11 +31,13 @@ export function removeSelectedSection(current: RawSectionRecord[], crn: string |
 export function toConversationSections(records: RawSectionRecord[]): ConversationSectionContext[] {
   return selectedSectionGroups(records).map((group) => {
     const section = group[0];
+    const title = typeof section.TITLE === 'string' ? section.TITLE.trim() : '';
     return {
       crn: String(section.CRN),
       course: section.COURSE.trim(),
       section: String(section.SECT ?? '').trim(),
       term: section.TERM ?? null,
+      ...(title ? { title } : {}),
     };
   });
 }

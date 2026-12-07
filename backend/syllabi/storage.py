@@ -40,11 +40,16 @@ def validate_record(record: Any) -> list[str]:
     for field in ("title", "document_text", "exact_source_text"):
         if not isinstance(record.get(field), str) or not record[field].strip(): errors.append(f"{field} must be non-empty text")
     parsed = urlparse(str(source.get("url", "")))
-    allowed_path = re.fullmatch(r"/(?:[a-z]{2}-[A-Z]{2}/)?doc/([A-Za-z0-9_-]+)(?:/[^/]+)?", parsed.path)
-    if parsed.scheme != "https" or parsed.netloc != "fau.simplesyllabus.com" or not allowed_path:
+    allowed_simplesyllabus = re.fullmatch(r"/(?:[a-z]{2}-[A-Z]{2}/)?doc/([A-Za-z0-9_-]+)(?:/[^/]+)?", parsed.path)
+    allowed_lmsapps = re.fullmatch(r"/syllabus/syllabussearch/pdf/([0-9]+)", parsed.path)
+    if parsed.scheme == "https" and parsed.netloc == "fau.simplesyllabus.com" and allowed_simplesyllabus:
+        if allowed_simplesyllabus.group(1) != str(source.get("source_id", "")):
+            errors.append("source.url document identity does not match source_id")
+    elif parsed.scheme == "https" and parsed.netloc == "lmsapps.fau.edu" and allowed_lmsapps:
+        if f"lmsapps-{allowed_lmsapps.group(1)}" != str(source.get("source_id", "")):
+            errors.append("source.url document identity does not match source_id")
+    else:
         errors.append("source.url must be an allowed FAU Simple Syllabus document URL")
-    elif allowed_path.group(1) != str(source.get("source_id", "")):
-        errors.append("source.url document identity does not match source_id")
     sections = record.get("academic_sections")
     if not isinstance(sections, list) or not sections or any(not isinstance(item, dict) or not item.get("heading") or not item.get("text") or not item.get("locator") for item in sections):
         errors.append("academic_sections must contain located, non-empty sections")
