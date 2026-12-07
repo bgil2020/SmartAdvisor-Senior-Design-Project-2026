@@ -63,6 +63,10 @@ class CanonicalParsingResult(BaseModel):
     term: Optional[str | int] = Field(default=None, description="Term code e.g. 202608")
     schedule_constraints: ScheduleConstraints = Field(default_factory=ScheduleConstraints)
     modality_preference: Optional[str] = Field(default=None, description="'online', 'in_person', or None")
+    resolved_query: Optional[str] = Field(
+        default=None,
+        description="Standalone rewritten question when resolving a conversational follow-up",
+    )
 
     # Uncertainty & Diagnostic Flags
     is_uncertain: bool = Field(default=False, description="True if interpretation is uncertain or ambiguous")
@@ -102,6 +106,7 @@ class CanonicalParsingResult(BaseModel):
             "crns": self.crns,
             "schedule_constraints": self.schedule_constraints.model_dump(),
             "modality_preference": self.modality_preference,
+            "resolved_query": self.resolved_query,
             "missing_fields": sorted(list(set(self.missing_fields))),
             "validation_errors": self.validation_errors,
             "parser_source": self.parser_source,

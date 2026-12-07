@@ -13,6 +13,7 @@ from urllib.parse import unquote, urljoin, urlparse, urlunparse
 
 from backend.course_descriptions.models import normalize_course_code
 from backend.conversation_progress import progress
+from backend.source_cache import AcquisitionCancelled, current_acquisition_cancelled
 from .playwright_driver import resolve_browser_executable
 
 LIBRARY_URL = "https://fau.simplesyllabus.com/en-US/syllabus-library"
@@ -223,6 +224,8 @@ class PlaywrightDiscoverySession:
             self._response_budget_exhausted = True
 
     def _remaining_ms(self) -> int:
+        if current_acquisition_cancelled():
+            raise AcquisitionCancelled("Prefetch preempted by foreground query")
         remaining = int((self._deadline - time.monotonic()) * 1000)
         if remaining < 1:
             raise TimeoutError
@@ -540,6 +543,9 @@ def discover_exact_syllabus(
             display_course_code(course_code), term_name=term_name,
             section=str(section).strip().upper(), matches=candidates,
         )
+    except AcquisitionCancelled:
+        progress("library_search", "prefetch_preempted")
+        return {"status": "prefetch_preempted", "mapping": None, "logical_navigations": 0}
     except Exception as exc:
         progress("library_search_error", type(exc).__name__)
         return {"status": "discovery_error", "mapping": None, "logical_navigations": 1, "error_type": type(exc).__name__}

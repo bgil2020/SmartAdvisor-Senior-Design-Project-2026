@@ -10,6 +10,8 @@ from pathlib import Path
 from typing import Mapping
 from urllib.parse import urlparse
 
+from backend.source_cache import current_acquisition_cancelled
+
 
 WINDOWS_CHROME = Path(r"C:\Program Files\Google\Chrome\Application\chrome.exe")
 
@@ -125,7 +127,13 @@ class PlaywrightSession:
         seen = 0
         deadline = self._deadline_at or time.monotonic() + self._deadline_seconds
         while not self._cancelled and time.monotonic() < deadline:
+            if current_acquisition_cancelled():
+                self.cancel()
+                return
             self._page.wait_for_timeout(100)
+            if current_acquisition_cancelled():
+                self.cancel()
+                return
             while seen < len(self._queue):
                 event = self._queue[seen]
                 seen += 1

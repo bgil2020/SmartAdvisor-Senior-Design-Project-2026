@@ -37,7 +37,7 @@ _COURSE_TOPICS_HEADING = re.compile(
     re.I,
 )
 _GRADING_OVERVIEW_QUESTION = re.compile(
-    r"\b(?:grading\s+(?:information|policy|details|scale)|grade\s+breakdown|how\s+am\s+i\s+graded)\b",
+    r"\b(?:grading(?:\s+(?:information|policy|details|scale))?|grade\s+breakdown|how\s+am\s+i\s+graded)\b",
     re.I,
 )
 _GRADING_OVERVIEW_HEADING = re.compile(

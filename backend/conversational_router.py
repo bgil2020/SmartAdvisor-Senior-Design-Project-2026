@@ -24,7 +24,16 @@ from backend.syllabi.runtime import acquire_exact_syllabus, _mapping as syllabus
 from backend.course_data.scheduling_adapter import get_live_scheduling_catalog
 from backend.logging_config import get_api_logger
 from backend.conversation_progress import progress, progress_sink
-from backend.source_cache import cached_source, foreground_active, foreground_source_priority, prefetch_enabled, prefetch_slot
+from backend.source_cache import (
+    background_prefetch_scope,
+    cached_source,
+    foreground_active,
+    foreground_source_priority,
+    has_cached_source,
+    prefetch_enabled,
+    prefetch_slot,
+    preempt_unrelated_prefetch,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -116,6 +125,7 @@ class ConversationRequest(BaseModel):
     )
     session_evidence: list[dict[str, Any]] = Field(default_factory=list, description="Bounded browser-retained source records")
     session_context: dict[str, Any] | None = Field(default=None, description="Last unambiguous source scope retained by the browser")
+    conversation_history: list[dict[str, Any]] = Field(default_factory=list, description="Bounded recent conversation turns for follow-up resolution")
 
 
 class ConversationResponse(BaseModel):
@@ -256,6 +266,8 @@ def _acquire_source(category, course, term=None, section=None, *, crn=None, back
         key = (category, course)
     else:
         key = (category, course, term, section) if not crn else (category, course, term, section, crn)
+        if not background and not has_cached_source(key):
+            preempt_unrelated_prefetch({course})
 
         def acquire():
             kwargs = {"crn": crn} if crn else {}
@@ -303,7 +315,8 @@ def prefetch_section(req: PrefetchSection):
             endpoint = "/conversation/prefetch"
             _log_source_progress(endpoint, request_id, "syllabus_prefetch", "started", 0)
             try:
-                outcome = _acquire_source("syllabus", course, req.term, req.section, crn=crn, background=True)
+                with background_prefetch_scope(course):
+                    outcome = _acquire_source("syllabus", course, req.term, req.section, crn=crn, background=True)
             except Exception:
                 _log_source_progress(endpoint, request_id, "syllabus_prefetch", "error",
                                      round((monotonic() - started) * 1000))
@@ -445,17 +458,57 @@ def _match_selected_courses_in_message(message: str, attached: list[Any] | None)
     return matched
 
 
+_FOLLOWUP_PHRASE = re.compile(
+    r"^\s*(?:and\s+)?(?:(?:what|how)\s+about|same\s+(?:for|with)|also\s+(?:for|about|check))\b",
+    re.I,
+)
+
+
+def _history_courses(req: ConversationRequest) -> set[str]:
+    courses: set[str] = set()
+    if req.session_context and req.session_context.get("course_code"):
+        courses.add(normalize_course_code(str(req.session_context["course_code"])))
+    for turn in req.conversation_history or []:
+        if not isinstance(turn, dict):
+            continue
+        for course in turn.get("courses") or []:
+            if course:
+                courses.add(normalize_course_code(str(course)))
+        for course in extract_course_codes(str(turn.get("text") or "")):
+            courses.add(normalize_course_code(course))
+    return courses
+
+
+def _rewrite_followup_from_prior(prior_question: str, target_courses: list[str], attached: list[Any]) -> str:
+    replacement = target_courses[0]
+    rewritten = re.sub(r"\b[A-Za-z]{3}[\s\-_]*\d{4}[A-Za-z]?\b", replacement, prior_question, count=1)
+    if rewritten != prior_question:
+        return rewritten
+    prior_matches = _match_selected_courses_in_message(prior_question, attached)
+    if prior_matches:
+        m = re.fullmatch(r"([A-Z]{3})(\d{4})([A-Z]?)", prior_matches[0])
+        if m:
+            dept = re.escape(m.group(1))
+            num = re.escape(m.group(2) + m.group(3))
+            pattern = re.compile(rf"\b(?:{dept}|{num}|{re.escape(m.group(2))})\b", re.I)
+            updated = pattern.sub(replacement, prior_question, count=1)
+            if updated != prior_question:
+                return updated
+    return f"{prior_question.rstrip(' ?.!')} for {' and '.join(target_courses)}?"
+
+
 def _resolved_message_courses(
     message: str,
     extracted_courses: list[str],
     parser_source: str,
     attached: list[Any] | None = None,
+    history_courses: set[str] | None = None,
 ) -> list[str]:
     explicit = extract_course_codes(message)
     selected_matches = _match_selected_courses_in_message(message, attached)
     grounded = list(dict.fromkeys([*explicit, *selected_matches]))
     if parser_source == "llm" and extracted_courses:
-        allowed = set(grounded)
+        allowed = set(grounded) | (history_courses or set())
         for course in extracted_courses:
             norm = normalize_course_code(str(course))
             if norm and norm in allowed and norm not in grounded:
@@ -492,6 +545,37 @@ def _handle_conversation(req: ConversationRequest):
     fallback_used = entities.get("fallback_used", False)
     fallback_reason = entities.get("fallback_reason")
     model_id = entities.get("model_id")
+
+    effective_query = message
+    llm_resolved = getattr(parsed_result, "resolved_query", None)
+    if parser_source == "llm" and llm_resolved:
+        effective_query = llm_resolved
+    elif disposition == DISPOSITION_CLARIFY and _FOLLOWUP_PHRASE.match(message) and req.conversation_history:
+        attached_for_followup = req.selected_sections or req.sections or []
+        followup_courses = _resolved_message_courses(
+            message, extracted_courses, parser_source, attached_for_followup,
+        )
+        prior_question = next(
+            (
+                str(turn.get("text") or "").strip()
+                for turn in reversed(req.conversation_history)
+                if isinstance(turn, dict)
+                and turn.get("role") == "user"
+                and str(turn.get("text") or "").strip()
+                and not _FOLLOWUP_PHRASE.match(str(turn.get("text") or ""))
+            ),
+            None,
+        )
+        if prior_question and followup_courses:
+            rewritten = _rewrite_followup_from_prior(prior_question, followup_courses, attached_for_followup)
+            rewritten_policy = build_conversation_response(rewritten)
+            if rewritten_policy.get("disposition") != DISPOSITION_CLARIFY:
+                effective_query = rewritten
+                disposition = rewritten_policy.get("disposition")
+                target_handler = rewritten_policy.get("target_handler")
+                response_code = rewritten_policy.get("response_code", response_code)
+                response_text = rewritten_policy.get("response_text", response_text)
+                extracted_courses = followup_courses
 
     def _build_response(**kwargs) -> ConversationResponse:
         kwargs["raw_message"] = raw_message
@@ -555,15 +639,25 @@ def _handle_conversation(req: ConversationRequest):
         progress("source_cache")
         valid_records, evidence_errors = validate_session_records(req.session_evidence)
         attached = req.selected_sections or req.sections or []
-        named_courses = _resolved_message_courses(message, extracted_courses, parser_source, attached)
+        history_courses = _history_courses(req) if (req.conversation_history or req.session_context) else set()
+        named_courses = _resolved_message_courses(
+            effective_query,
+            extracted_courses,
+            parser_source,
+            attached,
+            history_courses=history_courses if (llm_resolved or _FOLLOWUP_PHRASE.match(message)) else None,
+        )
         selected_context = _selected_source_context(attached, named_courses, req.term)
-        refers_to_prior = bool(re.search(r"\b(?:same|that)\s+(?:class|course|section|syllabus|grading scale)\b", message, re.I))
+        refers_to_prior = bool(
+            re.search(r"\b(?:same|that)\s+(?:class|course|section|syllabus|grading scale)\b", message, re.I)
+            or (req.session_context and _FOLLOWUP_PHRASE.match(message))
+        )
         ambiguous_selection = not named_courses and bool(attached) and not selected_context
         if ambiguous_selection and not refers_to_prior:
             scope, clarification = None, "Which selected course are you asking about?"
         else:
             scope, clarification = resolve_scope(
-                message,
+                effective_query,
                 named_courses,
                 valid_records,
                 _source_context_for_request(req.session_context, selected_context),
@@ -600,9 +694,9 @@ def _handle_conversation(req: ConversationRequest):
             and bool(scope.get("term_id"))
             and bool(scope.get("section"))
         )
-        syllabus_specific = requested_letter_grade(message) is not None or bool(re.search(
+        syllabus_specific = requested_letter_grade(effective_query) is not None or bool(re.search(
             r"\b(syllabus|grading|grades?|assignments?|exams?|attendance|instructor|textbooks?|due dates?|office hours)\b",
-            message, re.I,
+            effective_query, re.I,
         ))
         retained_syllabus = any(record.get("record_category") == "syllabus" for record in scoped_records)
         retained_description = any(record.get("record_category") == "course_description" for record in scoped_records)
@@ -694,6 +788,8 @@ def _handle_conversation(req: ConversationRequest):
                         safe_to_route=False, engine_executed=False, extracted_courses=[scope["course_code"]],
                         missing_context=["crn"], source_scope=scope,
                     )
+            if source_category == "syllabus":
+                preempt_unrelated_prefetch({scope["course_code"]})
             result = _acquire_source(
                 source_category, scope["course_code"], scope.get("term_id"), scope.get("section"),
                 **({"crn": crn} if crn else {}),
@@ -768,7 +864,7 @@ def _handle_conversation(req: ConversationRequest):
                     source_scope=scope, acquisition=acquisition, explanation_limitations=evidence_errors,
                 )
         rag = answer_information_records(
-            message,
+            effective_query,
             matches,
             course_codes=[scope["course_code"]],
             term_id=reference["term_scope"]["term_id"] if reference else scope.get("term_id"),

@@ -1103,3 +1103,122 @@ def test_router_resolves_selected_course_references_across_queries_even_if_llm_l
     }).json()
     assert compat["status"] == "engine_executed", compat
     assert set(compat["extracted_courses"]) == {"MAC2313", "CDA4240C"}
+
+
+def test_followup_questions_work_via_llm_and_deterministic_fallback(monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from backend import conversational_router
+    from backend.api import app
+    from backend.app.conversational.parser_contract import CanonicalParsingResult, INTENT_INFORMATIONAL_RAG
+    from backend.course_descriptions.models import SCHEMA_VERSION
+    from backend.session_evidence import attach_provenance
+    from backend.syllabi.models import PARSER_VERSION, stable_syllabus_id, syllabus_content_hash
+
+    monkeypatch.setenv("SESSION_EVIDENCE_SIGNING_KEY", "offline-followup-fixture-key-123456")
+    monkeypatch.setenv("RAG_GENERATION_MODE", "fallback")
+
+    def make_syllabus(course: str, section: str, doc_id: str, description: str, grading: str):
+        secs = [
+            {"heading": "Course Description", "text": description, "locator": "heading:Course Description"},
+            {"heading": "Course Evaluation Method", "text": grading, "locator": "heading:Course Evaluation Method"},
+        ]
+        rec = {
+            "record_id": stable_syllabus_id(course, "202701", section, doc_id),
+            "record_version": 1,
+            "record_category": "syllabus",
+            "course_code": course,
+            "course_scope": {"course_code": course},
+            "term_scope": {"term_id": "202701", "term_name": "Spring 2027"},
+            "section_scope": {"section": section},
+            "title": f"{course} Syllabus",
+            "document_version": None,
+            "instructor": None,
+            "document_text": f"Course Description\n{description}\n\nCourse Evaluation Method\n{grading}",
+            "exact_source_text": f"Course Description\n{description}\n\nCourse Evaluation Method\n{grading}",
+            "academic_sections": secs,
+            "source": {
+                "source_id": doc_id,
+                "title": f"{course} Syllabus",
+                "publisher": "Florida Atlantic University / Simple Syllabus",
+                "url": f"https://fau.simplesyllabus.com/en-US/doc/{doc_id}?mode=view",
+                "locator": {"document_id": doc_id, "section_locators": [s["locator"] for s in secs]},
+            },
+            "fetched_at": "2026-12-07T10:00:00Z",
+            "published_at": None,
+            "updated_at": None,
+            "observed_access": "anonymous_full_document",
+            "collection_method": "offline_parse_of_permitted_rendered_html",
+            "raw_evidence_ref": "fixture",
+            "raw_sha256": "0" * 64,
+            "content_sha256": "",
+            "parser_version": PARSER_VERSION,
+            "schema_version": SCHEMA_VERSION,
+            "unknowns": {"published_at": "Not explicitly stated", "updated_at": "Not explicitly stated"},
+            "limitations": ["Fixture"],
+        }
+        rec["content_sha256"] = syllabus_content_hash(rec)
+        return attach_provenance(rec)
+
+    cap_record = make_syllabus("CAP4773", "003", "capdoc123", "Data mining, classification, clustering.", "Midterm 40%, Project 60%")
+    map_record = make_syllabus("MAP3305", "001", "mapdoc123", "Differential equations and Laplace transforms.", "Exams 85%, Quizzes 15%")
+    selected = [
+        {"course": "CAP 4773", "section": "003", "crn": "19409", "term": 202701, "title": "Data Mining"},
+        {"course": "MAP 3305", "section": "001", "crn": "15394", "term": 202701, "title": "Engineering Mathematics 1"},
+    ]
+    history = [
+        {"role": "user", "text": "What topics are covered in map?"},
+        {"role": "assistant", "text": "Differential equations and Laplace transforms.", "courses": ["MAP3305"]},
+    ]
+    client = TestClient(app)
+
+    # 1) LLM handles follow-up ("and what about cap?") with resolved_query
+    monkeypatch.setattr(conversational_router, "parse_query", lambda message, context=None: CanonicalParsingResult(
+        raw_message=message,
+        intent=INTENT_INFORMATIONAL_RAG,
+        course_codes=["CAP4773"],
+        resolved_query="What topics are covered in CAP4773?",
+        parser_source="llm",
+    ))
+    llm_followup = client.post("/conversation", json={
+        "message": "and what about cap?",
+        "selected_sections": selected,
+        "session_evidence": [map_record, cap_record],
+        "session_context": {"course_code": "MAP3305", "term_id": "202701", "section": "001"},
+        "conversation_history": history,
+    }).json()
+    assert llm_followup["status"] == "grounded_answer", llm_followup
+    assert llm_followup["source_scope"]["course_code"] == "CAP4773"
+    assert "classification, clustering" in llm_followup["response_text"]
+
+    # 2) Even if Gemini falls back to deterministic due to ServerError, follow-up still resolves CAP4773
+    monkeypatch.setattr(conversational_router, "parse_query", lambda message, context=None: CanonicalParsingResult(
+        raw_message=message,
+        intent="clarification",
+        course_codes=[],
+        parser_source="fallback",
+        fallback_used=True,
+        needs_clarification=True,
+    ))
+    fallback_followup = client.post("/conversation", json={
+        "message": "and what about cap?",
+        "selected_sections": selected,
+        "session_evidence": [map_record, cap_record],
+        "session_context": {"course_code": "MAP3305", "term_id": "202701", "section": "001"},
+        "conversation_history": history,
+    }).json()
+    assert fallback_followup["status"] == "grounded_answer", fallback_followup
+    assert fallback_followup["source_scope"]["course_code"] == "CAP4773"
+    assert "classification, clustering" in fallback_followup["response_text"]
+
+    # 3) Topic-switch follow-up on the prior course ("what about grading?")
+    topic_followup = client.post("/conversation", json={
+        "message": "what about grading?",
+        "selected_sections": selected,
+        "session_evidence": [map_record, cap_record],
+        "session_context": {"course_code": "MAP3305", "term_id": "202701", "section": "001"},
+        "conversation_history": history,
+    }).json()
+    assert topic_followup["status"] == "grounded_answer", topic_followup
+    assert topic_followup["source_scope"]["course_code"] == "MAP3305"
+    assert "Exams 85%" in topic_followup["response_text"]

@@ -311,6 +311,12 @@ export async function checkCompatibility(
   return handleResponse<CompatibilityResponse>(res);
 }
 
+export interface ConversationHistoryTurn {
+  role: 'user' | 'assistant';
+  text: string;
+  courses?: string[];
+}
+
 export interface ConversationRequest {
   use_live_schedule?: boolean;
   message: string;
@@ -325,6 +331,7 @@ export interface ConversationRequest {
   selected_sections?: import('../utils/planningSelection').ConversationSectionContext[] | null;
   session_evidence?: import('../utils/sessionEvidence').SessionEvidenceRecord[];
   session_context?: import('../utils/sessionEvidence').SessionSourceContext | null;
+  conversation_history?: ConversationHistoryTurn[];
 }
 
 export interface ConversationResponse {

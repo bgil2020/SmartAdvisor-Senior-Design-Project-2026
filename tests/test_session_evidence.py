@@ -569,3 +569,52 @@ def test_different_syllabus_waits_for_active_prefetch(monkeypatch):
         assert same_section.result(timeout=5)["coalesced"] is True
         assert other_section.result(timeout=5)["status"] == "no_exact_match"
     assert calls == ["002", "003"]
+
+
+def test_foreground_question_preempts_unrelated_background_prefetch(monkeypatch):
+    from backend import conversational_router, source_cache
+
+    monkeypatch.setenv("SOURCE_PREFETCH_ENABLED", "true")
+    monkeypatch.setenv("SYLLABUS_ACQUISITION_ENABLED", "true")
+    monkeypatch.setenv("ACQUISITION_BROWSER_MODE", "headed")
+    monkeypatch.setenv("CATALOG_ACQUISITION_ENABLED", "false")
+    monkeypatch.setattr(source_cache, "_cache", source_cache.OrderedDict())
+    monkeypatch.setattr(source_cache, "_inflight", {})
+    monkeypatch.setattr(conversational_router, "syllabus_mapping", lambda *_: True)
+
+    cap_started = threading.Event()
+    cap_cancelled = threading.Event()
+    order = []
+
+    def acquire(course, term, section):
+        order.append(("start", course))
+        if course == "CAP4773":
+            cap_started.set()
+            deadline = threading.Event()
+            for _ in range(100):
+                if source_cache.current_acquisition_cancelled():
+                    cap_cancelled.set()
+                    order.append(("preempted", course))
+                    return {"status": "prefetch_preempted", "record": None, "request_count": 0}
+                deadline.wait(0.02)
+            return {"status": "acquired", "record": record(), "request_count": 1}
+        order.append(("acquired", course))
+        return {"status": "acquired", "record": record(), "request_count": 1}
+
+    monkeypatch.setattr(conversational_router, "acquire_exact_syllabus", acquire)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        bg = pool.submit(
+            conversational_router.prefetch_section,
+            conversational_router.PrefetchSection(course="CAP4773", term="202701", section="003"),
+        )
+        assert cap_started.wait(5)
+        fg_res = pool.submit(
+            conversational_router._acquire_source, "syllabus", "MAP3305", "202701", "001",
+        ).result(timeout=5)
+        bg_res = bg.result(timeout=5)
+
+    assert cap_cancelled.is_set()
+    assert bg_res["sources"]["syllabus"] == "prefetch_preempted"
+    assert fg_res["status"] == "acquired"
+    assert ("preempted", "CAP4773") in order
+    assert order.index(("preempted", "CAP4773")) < order.index(("acquired", "MAP3305"))

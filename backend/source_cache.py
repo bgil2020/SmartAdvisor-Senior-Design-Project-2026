@@ -4,7 +4,7 @@ import os
 from collections import OrderedDict
 from concurrent.futures import Future, TimeoutError
 from contextlib import contextmanager
-from threading import Lock
+from threading import Event, Lock, local
 from time import monotonic
 
 from .conversation_progress import progress
@@ -14,11 +14,62 @@ _lock = Lock()
 _cache = OrderedDict()
 _inflight = {}
 _foreground_count = 0
+_active_prefetch: tuple[str, Event] | None = None
+_thread_state = local()
 prefetch_slot = Lock()
+
+
+class AcquisitionCancelled(RuntimeError):
+    """Raised internally when a background prefetch is preempted by a foreground query."""
 
 
 def prefetch_enabled():
     return os.getenv("SOURCE_PREFETCH_ENABLED", "false").strip().lower() == "true"
+
+
+@contextmanager
+def background_prefetch_scope(course_code: str):
+    """Track the currently prefetching course so foreground queries for another course can preempt it."""
+    global _active_prefetch
+    cancel_event = Event()
+    token = (str(course_code).replace(" ", "").upper(), cancel_event)
+    previous_event = getattr(_thread_state, "cancel_event", None)
+    _thread_state.cancel_event = cancel_event
+    with _lock:
+        _active_prefetch = token
+    try:
+        yield cancel_event
+    finally:
+        _thread_state.cancel_event = previous_event
+        with _lock:
+            if _active_prefetch is token:
+                _active_prefetch = None
+
+
+def current_acquisition_cancelled() -> bool:
+    cancel_event = getattr(_thread_state, "cancel_event", None)
+    return bool(cancel_event is not None and cancel_event.is_set())
+
+
+def preempt_unrelated_prefetch(requested_courses: set[str] | list[str] | tuple[str, ...]) -> bool:
+    """Cancel an in-progress background prefetch if it is not for any requested course."""
+    normalized = {str(course).replace(" ", "").upper() for course in requested_courses if course}
+    if not normalized:
+        return False
+    with _lock:
+        if _active_prefetch is None:
+            return False
+        active_course, cancel_event = _active_prefetch
+        if active_course in normalized:
+            return False
+        cancel_event.set()
+        return True
+
+
+def has_cached_source(key) -> bool:
+    with _lock:
+        entry = _cache.get(key)
+        return bool(entry and entry[0] > monotonic())
 
 
 @contextmanager

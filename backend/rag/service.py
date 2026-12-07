@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from .corpus import chunks_from_record
-from .generation import BaseRAGProvider, provider_from_environment
+from .generation import BaseRAGProvider, GeminiRAGProvider, OpenRouterRAGProvider, provider_from_environment
 from .grade_relationships import (
     GradeRelationshipIncorrect,
     GradeRelationshipInconclusive,
@@ -85,6 +85,23 @@ def answer_information_question(
         try:
             progress("generation")
             proposal = selected_provider.generate(question, evidence)
+        except Exception as primary_exc:
+            if (
+                provider is None
+                and isinstance(selected_provider, GeminiRAGProvider)
+                and os.getenv("OPENROUTER_API_KEY", "").strip()
+            ):
+                try:
+                    fallback_provider = OpenRouterRAGProvider()
+                    proposal = fallback_provider.generate(question, evidence)
+                    selected_provider = fallback_provider
+                except Exception as exc:
+                    progress("excerpt_fallback", type(exc).__name__)
+                    return RAGResult(status="answered", answer=_fallback(evidence), generation_source="source_excerpt_fallback", generation_fallback_used=True, generation_fallback_reason=f"Provider unavailable or rejected ({type(exc).__name__})", model_id=getattr(selected_provider, "model_id", None), sources=[_source(item) for item in evidence], retrieved_evidence=evidence, limitations=["This is an extractive fallback, not a live LLM-generated answer."])
+            else:
+                progress("excerpt_fallback", type(primary_exc).__name__)
+                return RAGResult(status="answered", answer=_fallback(evidence), generation_source="source_excerpt_fallback", generation_fallback_used=True, generation_fallback_reason=f"Provider unavailable or rejected ({type(primary_exc).__name__})", model_id=getattr(selected_provider, "model_id", None), sources=[_source(item) for item in evidence], retrieved_evidence=evidence, limitations=["This is an extractive fallback, not a live LLM-generated answer."])
+        try:
             progress("answer_validation")
             known = {item.chunk_id for item in evidence}
             cited = set(proposal.cited_source_ids)

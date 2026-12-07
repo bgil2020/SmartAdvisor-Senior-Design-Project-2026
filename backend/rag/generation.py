@@ -55,7 +55,8 @@ class GeminiRAGProvider(BaseRAGProvider):
             raise ValueError("GEMINI_API_KEY is not configured")
         from google import genai
         from google.genai import types
-        self._client = genai.Client(api_key=self.api_key, http_options=types.HttpOptions(timeout=max(10000, int(self.timeout_seconds * 1000)), retry_options=types.HttpRetryOptions(attempts=1)))
+        retry_attempts = 1 if os.getenv("GEMINI_TEST_REQUEST_BUDGET") is not None else 2
+        self._client = genai.Client(api_key=self.api_key, http_options=types.HttpOptions(timeout=max(10000, int(self.timeout_seconds * 1000)), retry_options=types.HttpRetryOptions(attempts=retry_attempts)))
         return self._client
 
     def generate(self, question: str, evidence: list[RetrievedEvidence]) -> GroundedProposal:

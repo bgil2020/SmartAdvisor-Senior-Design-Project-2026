@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { ApiError, sendConversationMessage, type ConversationRequest, type ConversationResponse, type RawSectionRecord } from '../services/api';
+import { ApiError, sendConversationMessage, type ConversationHistoryTurn, type ConversationRequest, type ConversationResponse, type RawSectionRecord } from '../services/api';
 import { createConversation, deleteConversation, listConversationHistory, loadConversationMessages, saveConversationMessage, type ConversationSummary, type SavedConversationMessage } from '../services/conversationHistory';
 import { commonSelectedTerm, describeSelectedSections, formatTerm, normalizeTermInput, singleSelectedSourceContext, toConversationSections, type ConversationSectionContext } from '../utils/planningSelection';
 import { appendTranscriptEntry, isCurrentConversationEpoch } from '../utils/conversationState';
@@ -342,6 +342,16 @@ export const ConversationalAssistant: React.FC<Props> = ({
     const trimmed = message.trim();
     if (!trimmed || loading) return;
     const selectionSnapshot = toConversationSections(selectedSections);
+    const recentHistory: ConversationHistoryTurn[] = transcript
+      .filter((entry) => !entry.failed && entry.text.trim().length > 0)
+      .slice(-6)
+      .map((entry) => ({
+        role: entry.role,
+        text: entry.text.slice(0, 400),
+        ...(entry.role === 'assistant' && entry.response?.extracted_courses?.length
+          ? { courses: entry.response.extracted_courses }
+          : {}),
+      }));
     const requestEpoch = sessionEpoch.current;
     const controller = new AbortController();
     pendingRequest.current = controller;
@@ -363,6 +373,7 @@ export const ConversationalAssistant: React.FC<Props> = ({
       selected_sections: selectionSnapshot.length > 0 ? selectionSnapshot : undefined,
       session_evidence: sessionEvidence,
       session_context: sourceContext ?? (manualTerm || sourceSection.trim() ? { course_code: '', term_id: manualTerm ? String(manualTerm) : null, section: sourceSection.trim() || null } : selectedSourceContext),
+      conversation_history: recentHistory.length > 0 ? recentHistory : undefined,
     };
     if (accountId) {
       setHistoryError(null);

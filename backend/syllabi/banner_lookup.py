@@ -8,6 +8,7 @@ import requests
 
 from backend.conversation_progress import progress
 from backend.course_data.banner_collector import BROWSE_URL, TERM_URL, build_term_payload
+from backend.source_cache import AcquisitionCancelled, current_acquisition_cancelled
 from .discovery import term_name_from_id
 
 BANNER_ORIGIN = "https://bannerxe.fau.edu"
@@ -55,6 +56,8 @@ def resolve_banner_syllabus(course, term, section, crn, *, session_factory=reque
 
     def request(method, url, **kwargs):
         nonlocal count
+        if current_acquisition_cancelled():
+            raise AcquisitionCancelled("Prefetch preempted by foreground query")
         remaining = 15 - (monotonic() - started)
         if remaining <= 0:
             raise TimeoutError
@@ -65,6 +68,8 @@ def resolve_banner_syllabus(course, term, section, crn, *, session_factory=reque
     def html(response, cap):
         body = bytearray()
         for chunk in response.iter_content(8192):
+            if current_acquisition_cancelled():
+                raise AcquisitionCancelled("Prefetch preempted by foreground query")
             body.extend(chunk)
             if len(body) > cap or monotonic() - started > 15:
                 raise ValueError("Banner response limit exceeded")
@@ -140,6 +145,8 @@ def resolve_banner_syllabus(course, term, section, crn, *, session_factory=reque
     try:
         with session_factory() as session:
             status, mapping = lookup()
+    except AcquisitionCancelled:
+        status, mapping = "prefetch_preempted", None
     except (requests.RequestException, TimeoutError, ValueError, KeyError):
         pass
     progress("banner_syllabus", status)

@@ -474,3 +474,35 @@ def test_topics_grading_and_textbook_queries_retrieve_matching_syllabus_sections
     )
     assert [item.chunk_id for item in book_result.retrieved_evidence] == ["rag:texts"]
     assert "William F. Trench" in book_result.answer
+
+
+def test_rag_falls_back_to_openrouter_when_gemini_raises_server_error(monkeypatch):
+    from backend.rag import service as rag_service
+
+    monkeypatch.setenv("RAG_GENERATION_MODE", "gemini")
+    monkeypatch.setenv("GEMINI_API_KEY", "fake-gemini-key")
+    monkeypatch.setenv("OPENROUTER_API_KEY", "fake-openrouter-key")
+
+    class FailingGemini(GeminiRAGProvider):
+        def generate(self, question, evidence):
+            raise RuntimeError("503 ServerError")
+
+    class WorkingOpenRouter(OpenRouterRAGProvider):
+        model_id = "openrouter/fallback-model"
+
+        def generate(self, question, evidence):
+            return GroundedProposal(answer="Clean OpenRouter answer.", cited_source_ids=[evidence[0].chunk_id])
+
+    monkeypatch.setattr(rag_service, "GeminiRAGProvider", FailingGemini)
+    monkeypatch.setattr(rag_service, "OpenRouterRAGProvider", WorkingOpenRouter)
+    monkeypatch.setattr(rag_service, "provider_from_environment", lambda: FailingGemini())
+
+    result = answer_information_question(
+        "Does COP4331 cover object-oriented design?",
+        course_codes=["COP4331"],
+        retriever=LexicalRetriever([chunk()]),
+    )
+    assert result.status == "answered"
+    assert result.generation_source == "provider"
+    assert result.generation_fallback_used is False
+    assert "Clean OpenRouter answer." in result.answer

@@ -15,6 +15,7 @@ from backend.course_descriptions.models import utc_now
 from backend.acquisition_budget import claim_test_budget
 from backend.conversation_progress import progress
 from backend.session_evidence import attach_provenance
+from backend.source_cache import current_acquisition_cancelled
 from .parser import SyllabusParseError, parse_rendered_syllabus
 from .browser_probe import BrowserProbeLimits, probe_browser_session
 from .playwright_driver import BrowserExecutableConfigurationError, PlaywrightSession
@@ -61,6 +62,10 @@ def acquire_exact_syllabus(course_code: str, term_id: str, section: str, *, crn:
         except TimeoutError:
             return {"status": "source_queue_timeout", "record": None, "request_count": 0}
     try:
+        if current_acquisition_cancelled():
+            result = {"status": "prefetch_preempted", "record": None, "duration_ms": 0, "cleanup": "not_started"}
+            future.set_result(result)
+            return result
         budget = claim_test_budget("syllabus")
         if not budget["allowed"]:
             result = {
@@ -89,7 +94,15 @@ def acquire_exact_syllabus(course_code: str, term_id: str, section: str, *, crn:
                 else:
                     discovery = {"status": "source_queue_timeout", "logical_navigations": 0}
                 mapping = discovery.get("mapping")
-            if mapping is None:
+            if current_acquisition_cancelled():
+                status = "prefetch_preempted"
+                result = {
+                    "status": status, "record": None,
+                    "duration_ms": int(discovery.get("duration_ms") or 0),
+                    "cleanup": "completed" if discovery.get("logical_navigations") else "not_started",
+                    "request_count": int(discovery.get("request_count", discovery.get("logical_navigations")) or 0),
+                }
+            elif mapping is None:
                 status = str(discovery.get("status") or "no_exact_approved_mapping")
                 if status == "disabled":
                     status = "no_exact_approved_mapping"
@@ -152,6 +165,8 @@ def _run_mapping(mapping: dict[str, Any]) -> dict[str, Any]:
             "probe_status": probe_status,
             "cleanup": "completed",
         }
+        if current_acquisition_cancelled():
+            return {**observations, "status": "prefetch_preempted", "record": None, "request_count": probe["logical_navigations"], "duration_ms": round((time.monotonic() - started) * 1000)}
         if probe_status != "anonymous_full_document":
             return {**observations, "status": probe_status, "record": None, "request_count": probe["logical_navigations"], "duration_ms": round((time.monotonic() - started) * 1000)}
         progress("source_validation")
