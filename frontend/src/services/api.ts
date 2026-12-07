@@ -237,6 +237,24 @@ export async function getCourses(filters?: {
 /**
  * Fetch sections for a course using the supported query parameter `course`.
  */
+export interface SectionSearchFilters {
+  subject: string;
+  course_number?: string;
+  campus?: string;
+  instructor?: string;
+  keyword?: string;
+  modality?: string;
+  open_only?: boolean;
+}
+
+export async function searchSections(term: string, filters: SectionSearchFilters): Promise<SectionsResponse> {
+  const params = new URLSearchParams({ term });
+  for (const [key, value] of Object.entries(filters)) {
+    if (value) params.set(key, String(value));
+  }
+  return handleResponse(await fetch(`${API_BASE_URL}/sections/search?${params}`));
+}
+
 export async function getSections(
   course: string,
   filters?: { crn?: string; term?: string; modality?: string }

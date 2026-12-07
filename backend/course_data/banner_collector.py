@@ -1,6 +1,7 @@
 ﻿
 import requests
 from urllib.parse import urlencode
+from time import monotonic
 from .course_parser import parse_courses
 import json
 
@@ -85,7 +86,11 @@ def validate_response(response):
 
 
 # Collect all pages using a supplied retrieval function
-def collect_all_pages(fetch_page):
+class SearchTooBroad(ValueError):
+    """Banner reported more candidates than a filtered request can inspect."""
+
+
+def collect_all_pages(fetch_page, *, max_sections=None):
 
     all_sections = []
     seen_sections = set()
@@ -100,6 +105,8 @@ def collect_all_pages(fetch_page):
 
         if expected_total is None:
             expected_total = total
+            if max_sections is not None and total > max_sections:
+                raise SearchTooBroad
 
         elif total != expected_total:
             raise ValueError(
@@ -151,17 +158,26 @@ def collect_all_pages(fetch_page):
 
 # Live retrieval function
 # Not enabled until automated access is verified
-def retrieve_courses(term, subject, course_number):
+def retrieve_courses(term, subject, course_number, *, max_sections=None):
+    deadline = monotonic() + 25 if max_sections is not None else None
+
+    def timeout():
+        if deadline is None:
+            return 30
+        remaining = deadline - monotonic()
+        if remaining <= 0:
+            raise requests.Timeout("Section search deadline expired")
+        return min(remaining / 2, 8)
 
     with create_session() as session:
 
-        response = session.get(BROWSE_URL, timeout=30)
+        response = session.get(BROWSE_URL, timeout=timeout())
         response.raise_for_status()
 
         response = session.post(
             TERM_URL,
             data=build_term_payload(term),
-            timeout=30
+            timeout=timeout()
         )
         response.raise_for_status()
 
@@ -171,13 +187,13 @@ def retrieve_courses(term, subject, course_number):
                 build_course_url(
                     term, subject, course_number, offset
                 ),
-                timeout=30
+                timeout=timeout()
             )
 
             response.raise_for_status()
             return response.json()
 
-        return collect_all_pages(fetch_page)
+        return collect_all_pages(fetch_page, max_sections=max_sections)
 
 
 # Test pagination without contacting FAU

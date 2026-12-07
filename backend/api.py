@@ -7,7 +7,10 @@ import pandas as pd
 import os
 from pathlib import Path
 from dotenv import load_dotenv
-from .course_data.scheduling_adapter import get_live_scheduling_catalog
+from .course_data.banner_collector import SearchTooBroad, retrieve_courses
+from .course_data.course_parser import parse_courses
+from .course_data.scheduling_adapter import convert_section, get_live_scheduling_catalog
+from requests import RequestException
 from .course_data.semester_collector import retrieve_semesters
 from .course_data.subject_collector import retrieve_subjects
 
@@ -422,6 +425,49 @@ def get_courses(
         },
         "courses": records,
     }
+
+
+@app.get("/sections/search")
+def search_sections(
+    term: str = Query(pattern=r"^[0-9]{6}$"),
+    subject: str = Query(pattern=r"^[A-Za-z]{3}$"),
+    course_number: str | None = Query(default=None, pattern=r"^[0-9]{4}[A-Za-z]?$"),
+    campus: str = Query(default="", max_length=80),
+    instructor: str = Query(default="", max_length=80),
+    keyword: str = Query(default="", max_length=120),
+    modality: str = Query(default="", max_length=80),
+    open_only: bool = False,
+):
+    """Search all bounded Banner pages for a subject, then apply section filters."""
+    subject = subject.upper()
+    number = (course_number or "").upper()
+    try:
+        sections = parse_courses(retrieve_courses(term, subject, number, max_sections=300))
+    except SearchTooBroad as error:
+        raise HTTPException(status_code=422, detail="Too many sections for this subject. Add a course number and search again.") from error
+    except (RequestException, ValueError, KeyError, TypeError) as error:
+        raise HTTPException(status_code=503, detail="Current section information is unavailable.") from error
+
+    filters = {"campus": campus.strip().casefold(), "delivery": modality.strip().casefold()}
+    instructor_words = instructor.casefold().split()
+    keyword_words = keyword.casefold().split()
+    records = []
+    for section in sections:
+        code = str(section.get("course_code") or "").replace(" ", "").upper()
+        if str(section.get("term")) != term or not code.startswith(subject) or (number and code != subject + number):
+            continue
+        if any(value not in (section.get(field) or "").casefold() for field, value in filters.items()):
+            continue
+        names = " ".join(section["instructors"]).casefold()
+        if not all(word in names for word in instructor_words):
+            continue
+        searchable = f"{code} {section['course_title']}".casefold()
+        if not all(word in searchable for word in keyword_words):
+            continue
+        if open_only and not (section["available_seats"] or 0) > 0:
+            continue
+        records.append(convert_section(section))
+    return {"count": len(records), "sections": records}
 
 
 @app.get("/sections")

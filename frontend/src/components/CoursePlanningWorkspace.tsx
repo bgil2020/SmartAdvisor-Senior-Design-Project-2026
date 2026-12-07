@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { getSubjects } from '../services/api';
+import { getSubjects, type SectionSearchFilters } from '../services/api';
 import type {
   RawCourseRecord,
   RawSectionRecord,
@@ -31,6 +31,8 @@ interface Props {
   coursesError: string | null;
   selectedCourseCode: string;
   onSelectCourse: (courseCode: string) => void;
+  onSearchSections: (filters?: SectionSearchFilters) => void;
+  sectionSearchActive: boolean;
   courseWarning?: string | null;
   availableSections: RawSectionRecord[];
   loadingSections: boolean;
@@ -64,6 +66,8 @@ export function CoursePlanningWorkspace({
   coursesError,
   selectedCourseCode,
   onSelectCourse,
+  onSearchSections,
+  sectionSearchActive,
   courseWarning = null,
   availableSections,
   loadingSections,
@@ -87,6 +91,11 @@ export function CoursePlanningWorkspace({
   const [subjects, setSubjects] = useState<SubjectRecord[]>([]);
   const [subjectCode, setSubjectCode] = useState('');
   const [courseNumber, setCourseNumber] = useState('');
+  const [campus, setCampus] = useState('');
+  const [instructor, setInstructor] = useState('');
+  const [keyword, setKeyword] = useState('');
+  const [modality, setModality] = useState('');
+  const [openOnly, setOpenOnly] = useState(false);
   const [subjectError, setSubjectError] = useState<string | null>(null);
   const [loadingSubjects, setLoadingSubjects] = useState(false);
   const subjectRequestId = useRef(0);
@@ -98,6 +107,11 @@ export function CoursePlanningWorkspace({
     setSubjects([]);
     setSubjectCode('');
     setCourseNumber('');
+    setCampus('');
+    setInstructor('');
+    setKeyword('');
+    setModality('');
+    setOpenOnly(false);
     setSubjectError(null);
     setLoadingSubjects(false);
   }
@@ -129,7 +143,24 @@ export function CoursePlanningWorkspace({
     }
   }
 
-  const validCourseNumber = /^[0-9]{4}[A-Z]?$/.test(courseNumber.trim().toUpperCase());
+  const subject = subjectCode || subjectSearch.trim().toUpperCase();
+  const validCourseNumber = !courseNumber.trim() || /^[0-9]{4}[A-Z]?$/.test(courseNumber.trim());
+
+  function clearSearch() {
+    subjectRequestId.current += 1;
+    setSubjectSearch('');
+    setSubjects([]);
+    setSubjectCode('');
+    setCourseNumber('');
+    setCampus('');
+    setInstructor('');
+    setKeyword('');
+    setModality('');
+    setOpenOnly(false);
+    setSubjectError(null);
+    setLoadingSubjects(false);
+    onSearchSections();
+  }
 
   const availableGroups = useMemo(() => groupRawSectionsByCrn(availableSections), [availableSections]);
   const selectedGroups = useMemo(() => groupRawSectionsByCrn(selectedSections), [selectedSections]);
@@ -176,6 +207,73 @@ export function CoursePlanningWorkspace({
     ))}
   </select>
 </label>
+
+        <form className="section-search-form" onSubmit={(event) => {
+          event.preventDefault();
+          if (!selectedTerm || !/^[A-Z]{3}$/.test(subject) || !validCourseNumber || loadingSections) return;
+          onSearchSections({
+            subject, course_number: courseNumber.trim(), campus: campus.trim(),
+            instructor: instructor.trim(), keyword: keyword.trim(), modality, open_only: openOnly,
+          });
+        }}>
+          <h3>Filter sections</h3>
+          <p>Choose a subject to search. The other filters are optional.</p>
+          <div className="section-search-grid">
+            <label className="planning-label">
+              Subject
+              <input className="planning-control" value={subjectSearch} maxLength={50}
+                placeholder="e.g. COP or Computer Science"
+                onChange={(event) => { setSubjectSearch(event.target.value); setSubjectCode(''); setSubjects([]); }} />
+            </label>
+            <label className="planning-label">
+              Course number
+              <input className="planning-control" value={courseNumber} maxLength={5}
+                placeholder="e.g. 3530C" onChange={(event) => setCourseNumber(event.target.value.toUpperCase())} />
+            </label>
+            <label className="planning-label">
+              Campus
+              <input className="planning-control" value={campus} maxLength={80}
+                placeholder="e.g. Boca Raton" onChange={(event) => setCampus(event.target.value)} />
+            </label>
+            <label className="planning-label">
+              Instructor
+              <input className="planning-control" value={instructor} maxLength={80}
+                placeholder="Name" onChange={(event) => setInstructor(event.target.value)} />
+            </label>
+            <label className="planning-label">
+              Title keywords
+              <input className="planning-control" value={keyword} maxLength={120}
+                placeholder="e.g. data science" onChange={(event) => setKeyword(event.target.value)} />
+            </label>
+            <label className="planning-label">
+              Delivery method
+              <select className="planning-control" value={modality} onChange={(event) => setModality(event.target.value)}>
+                <option value="">Any method</option><option>In-Person</option><option>Online</option><option>Hybrid</option>
+              </select>
+            </label>
+          </div>
+          {subjects.length > 0 && (
+            <label className="planning-label">Matching subjects
+              <select className="planning-control" value={subjectCode} onChange={(event) => setSubjectCode(event.target.value)}>
+                <option value="">Choose a subject</option>
+                {subjects.map((item) => <option key={item.code} value={item.code}>{item.code} — {item.description}</option>)}
+              </select>
+            </label>
+          )}
+          {subjectError && <div className="planning-alert planning-alert-error" role="alert">{subjectError}</div>}
+          <div className="section-search-actions">
+            <label><input type="checkbox" checked={openOnly} onChange={(event) => setOpenOnly(event.target.checked)} /> Open sections only</label>
+            <button type="button" onClick={searchSubjects}
+              disabled={!selectedTerm || loadingSubjects || subjectSearch.trim().length < 2}>
+              {loadingSubjects ? 'Finding subjects…' : 'Find subject code'}
+            </button>
+            <button type="button" onClick={clearSearch}>Clear filters</button>
+            <button className="section-search-primary" type="submit"
+              disabled={!selectedTerm || !/^[A-Z]{3}$/.test(subject) || !validCourseNumber || loadingSections}>
+              {loadingSections && sectionSearchActive ? 'Searching…' : 'Search sections'}
+            </button>
+          </div>
+        </form>
 
         {coursesError && <div className="planning-alert planning-alert-error">{coursesError}</div>}
         <label className="planning-label" htmlFor="course-select-dropdown">Suggested course</label>
@@ -232,64 +330,17 @@ export function CoursePlanningWorkspace({
           ))}
         </div>
 
-        <details className="planning-search-more">
-          <summary>Search for another course</summary>
-          <div className="planning-search-fields">
-        <label className="planning-label">
-          Search subject by name or code
-          <input
-            className="planning-control"
-            value={subjectSearch}
-            onChange={(event) => setSubjectSearch(event.target.value)}
-            placeholder="e.g. Computer or COP"
-            onKeyDown={(event) => { if (event.key === 'Enter') { event.preventDefault(); void searchSubjects(); } }}
-            maxLength={50}
-            disabled={!selectedTerm || loadingSubjects}
-          />
-        </label>
-        <div className="planning-quick-select">
-          <button type="button" onClick={searchSubjects}
-            disabled={!selectedTerm || loadingSubjects || subjectSearch.trim().length < 2}>
-            {loadingSubjects ? 'Searching...' : 'Search subjects'}
-          </button>
-        </div>
-        {subjectError && <div className="planning-alert planning-alert-error" role="alert">{subjectError}</div>}
-        {subjects.length === 10 && <p>Showing up to 10 matches. Refine your search for other subjects.</p>}
-        <label className="planning-label">
-          Select subject
-          <select className="planning-control" value={subjectCode}
-            onChange={(event) => setSubjectCode(event.target.value)}
-            disabled={!selectedTerm || subjects.length === 0 || loadingSubjects}>
-            <option value="">-- Select a Subject --</option>
-            {subjects.map((subject) => (
-              <option key={subject.code} value={subject.code}>{subject.description}</option>
-            ))}
-          </select>
-        </label>
-        <label className="planning-label">
-          Course number (include any letter suffix)
-          <input className="planning-control" value={courseNumber}
-            onChange={(event) => setCourseNumber(event.target.value.toUpperCase())}
-            placeholder="e.g. 3530C" maxLength={5} disabled={!selectedTerm} />
-        </label>
-        <div className="planning-quick-select">
-          <button type="button"
-            disabled={!selectedTerm || !subjectCode || !validCourseNumber || loadingSubjects || loadingSections}
-            onClick={() => onSelectCourse(`${subjectCode} ${courseNumber.trim().toUpperCase()}`)}>
-            Find sections
-          </button>
-        </div>
-          </div>
-        </details>
-
-        {selectedCourseCode && (
+        {(sectionSearchActive || selectedCourseCode) && (
           <div className="section-results">
-            <h3>Available Sections for {selectedCourseCode}</h3>
+            <h3>{sectionSearchActive ? 'Matching sections' : `Available sections for ${selectedCourseCode}`}</h3>
+            {!loadingSections && !sectionsError && availableGroups.length > 0 && (
+              <p role="status">{availableGroups.length} sections found</p>
+            )}
             {loadingSections && <p role="status">Loading sections from backend...</p>}
             {sectionsError && <div className="planning-alert planning-alert-error">{sectionsError}</div>}
-            {!loadingSections && !sectionsError && availableGroups.length === 0 && <p>No active sections found for this course.</p>}
+            {!loadingSections && !sectionsError && availableGroups.length === 0 && <p>{sectionSearchActive ? 'No sections match these filters. Try removing a filter.' : 'No sections found for this course.'}</p>}
             {availableGroups.length > 0 && (
-              <div className="section-list" aria-label={`Available sections for ${selectedCourseCode}`}>
+              <div className="section-list" aria-label={sectionSearchActive ? "Matching sections" : `Available sections for ${selectedCourseCode}`}>
                 {availableGroups.map((records) => {
                   const section = records[0];
                   const crn = String(section.CRN);
@@ -298,6 +349,7 @@ export function CoursePlanningWorkspace({
                     <article className="section-option" key={crn}>
                       <div>
                         <strong>{section.COURSE} · Section {section.SECT}</strong>
+                        {sectionSearchActive && <span>{section.TITLE} · {section['ENRL REMN'] ?? 'Unknown'} seats open</span>}
                         <span>CRN {crn} . {formatGroupedMeetingDisplay(records)}</span>
                         <span>{section.METHOD || 'In-Person'} . {section.CAMPUS || 'Campus TBA'} . {section.INSTRUCTOR || 'Instructor TBA'}</span>
                       </div>

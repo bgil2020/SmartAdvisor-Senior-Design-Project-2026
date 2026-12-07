@@ -13,6 +13,8 @@ import {
   getRuntimeConfig,
   prefetchConversationSource,
   getSections,
+  searchSections,
+  type SectionSearchFilters,
   getAlternatives,
   checkCompatibility,
   matchedCourseCodes,
@@ -258,6 +260,7 @@ export default function App() {
   const [coursesError, setCoursesError] = useState<string | null>(null);
 
   const [selectedCourseCode, setSelectedCourseCode] = useState('');
+  const [sectionSearchActive, setSectionSearchActive] = useState(false);
   const [availableSections, setAvailableSections] = useState<RawSectionRecord[]>([]);
   const [loadingSections, setLoadingSections] = useState(false);
   const [sectionsError, setSectionsError] = useState<string | null>(null);
@@ -472,6 +475,7 @@ const handleSemesterChange = (term: string) => {
 
   setSelectedTerm(term);
   setSelectedCourseCode('');
+  setSectionSearchActive(false);
   setAvailableSections([]);
   setSelectedSections([]);
   setSectionsError(null);
@@ -487,20 +491,22 @@ const handleSemesterChange = (term: string) => {
   setShowDemoSchedule(false);
 };
   // --- Fetch sections when course selected (with race condition prevention) ---
-  const handleSelectCourse = (courseCode: string) => {
+  const loadPlannerSections = (courseCode: string, filters?: SectionSearchFilters) => {
     const reqId = ++sectionsRequestIdRef.current;
+    setSectionSearchActive(Boolean(filters));
     setSelectedCourseCode(courseCode);
     setAvailableSections([]);
     setSectionsError(null);
 
-    if (!courseCode || !selectedTerm) {
+    if ((!courseCode && !filters) || !selectedTerm) {
       setLoadingSections(false);
       return;
     }
 
     setLoadingSections(true);
 
-    getSections(courseCode, { term: selectedTerm })
+    const request = filters ? searchSections(selectedTerm, filters) : getSections(courseCode, { term: selectedTerm });
+    request
       .then((res) => {
         if (reqId !== sectionsRequestIdRef.current) return;
         setAvailableSections(res.sections);
@@ -518,6 +524,9 @@ const handleSemesterChange = (term: string) => {
         }
       });
 };
+
+  const handleSelectCourse = (courseCode: string) => loadPlannerSections(courseCode);
+  const handleSearchSections = (filters?: SectionSearchFilters) => loadPlannerSections('', filters);
 
   // --- Group raw available sections by CRN to preserve multi-meeting sections ---
   const groupedAvailableSections = useMemo(
@@ -824,6 +833,7 @@ onClick={async () => {
 
   setCompletedCourseHistory([]);
   setSelectedCourseCode('');
+  setSectionSearchActive(false);
   setAvailableSections([]);
   setSelectedSections([]);
   setHistoryVersion(previous => previous + 1);
@@ -882,6 +892,8 @@ onClick={async () => {
           coursesError={coursesError}
           selectedCourseCode={selectedCourseCode}
           onSelectCourse={handleSelectCourse}
+          onSearchSections={handleSearchSections}
+          sectionSearchActive={sectionSearchActive}
           courseWarning={courseWarning}
           availableSections={availableSections}
           loadingSections={loadingSections}
@@ -1747,6 +1759,8 @@ onClick={async () => {
               coursesError={coursesError}
               selectedCourseCode={selectedCourseCode}
               onSelectCourse={handleSelectCourse}
+              onSearchSections={handleSearchSections}
+              sectionSearchActive={sectionSearchActive}
               availableSections={availableSections}
               loadingSections={loadingSections}
               sectionsError={sectionsError}
