@@ -156,7 +156,7 @@ export const ConversationalAssistant: React.FC<Props> = ({
   const [sourceSection, setSourceSection] = useState('');
   const [transcript, setTranscript] = useState<TranscriptEntry[]>([]);
   const [loading, setLoading] = useState(false);
-  const [pendingLabel, setPendingLabel] = useState('Waiting for the service…');
+  const [pendingStage, setPendingStage] = useState('');
   const [pendingProgress, setPendingProgress] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const historyQueue = useRef<Promise<string | null>>(Promise.resolve(null));
@@ -336,7 +336,7 @@ export const ConversationalAssistant: React.FC<Props> = ({
     pendingRequest.current = controller;
     userReadOlderMessages.current = false;
     setTranscript((current) => appendTranscriptEntry(current, { id: ++entryId.current, role: 'user', text: trimmed, selectionSnapshot }));
-    setMessage(''); setPendingLabel('Waiting for the service…'); setPendingProgress(0); setLoading(true); setError(null);
+    setMessage(''); setPendingStage(''); setPendingProgress(0); setLoading(true); setError(null);
     const recentCourses = recentCoursesInput.split(',').map((course) => course.trim()).filter(Boolean);
     const selectedTerm = commonSelectedTerm(selectionSnapshot);
     const manualTerm = normalizeTermInput(sourceTerm);
@@ -372,8 +372,7 @@ export const ConversationalAssistant: React.FC<Props> = ({
       const timeout = window.setTimeout(() => controller.abort('timeout'), requestTimeoutMs);
       const response = await sendConversationMessage(payload, controller.signal, (progress) => {
         if (!isCurrentConversationEpoch(requestEpoch, sessionEpoch.current) || controller.signal.aborted) return;
-        const label = conversationProgressLabel(progress.stage);
-        if (label) setPendingLabel(label);
+        if (conversationProgressLabel(progress.stage)) setPendingStage(progress.stage);
         setPendingProgress((current) => advanceConversationProgress(current, progress.stage));
         if (import.meta.env.DEV) console.debug('[SmartAdvisor] conversation', progress.request_id, progress.stage, progress.outcome, progress.elapsed_ms);
       }).finally(() => window.clearTimeout(timeout));
@@ -549,7 +548,12 @@ export const ConversationalAssistant: React.FC<Props> = ({
           }} /> : <><p>{entry.text}</p><small>Selection at send time: {describeSelectedSections(entry.selectionSnapshot ?? [])}</small></>}
         </article>)}
         {loading && <div className="chat-pending" role="status" aria-live="polite">
-          <div className="pending-message">{pendingLabel}</div>
+          <div className="pending-message">
+            {conversationProgressLabel(pendingStage) ?? 'Waiting for the service…'}
+            <span className="pending-dots" aria-hidden="true"><i /><i /><i /></span>
+          </div>
+          {pendingStage === 'source_queue' && <p className="pending-detail">We’ll use the saved source if it’s ready, or continue the lookup when a slot opens.</p>}
+          {pendingStage === 'syllabus_fetch' && <p className="pending-detail">Loading the official document for the selected section.</p>}
           <div className="pending-skeleton" aria-hidden="true">
             {[100, 83, 62].map((lineWidth) => (
               <div className="pending-skeleton-line" key={lineWidth} style={{ width: `${lineWidth}%` }}>
